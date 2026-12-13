@@ -1,12 +1,11 @@
 // ⭐ R3 (v289) «Зірки та милосердя»: 3 зірки за країну кампанії.
 //  ⭐1 перемога · ⭐2 вторинна ціль забігу (data-driven, трекається на HUD) · ⭐3 без смертей.
 //  Реплей тримає MAX. Ретро-міграція дає 1⭐ вже звільненим країнам. Пороги 12/24/36 — раз.
-import { makeCheck } from './_browser.mjs';
-import { chromium } from 'playwright';
+import { makeCheck, browserLaunch } from './_browser.mjs';
 import { ensureWebServer } from './_server.mjs';
 
 const { base: BASE, close: closeServer } = await ensureWebServer();
-const browser = await chromium.launch({ args: ['--use-angle=swiftshader'] });
+const browser = await browserLaunch({ args: ['--use-angle=swiftshader'] });
 let fail = 0;
 const check = makeCheck(() => fail++);
 const errors = [];
@@ -334,10 +333,6 @@ const noshop = await page.evaluate(() => {
 });
 check(!noshop.spent.done, 'покупка за забіг ламає ціль', JSON.stringify(noshop.spent));
 check(noshop.clean.done, 'без покупок ціль зараховується на смерті боса', JSON.stringify(noshop.clean));
-// _onBossDied планує _showVictory через 2.4с — даємо таймеру згоріти під victoryShown=true,
-// щоб він не сплив уже в наступному забігу
-await page.waitForTimeout(2600);
-
 console.log('▸ v750: «Не дай босу зачепити тебе» відкривається на старті боса й ламається ударом');
 await startRun('UKR', 'flawless');
 const flawless = await page.evaluate(() => {
@@ -357,7 +352,6 @@ check(flawless.beforeBoss === undefined && flawless.opened === true,
   'вікно «без удару» відкривається саме на bossStart', JSON.stringify(flawless));
 check(!flawless.hurt.done, 'удар по герою ламає ціль', JSON.stringify(flawless.hurt));
 check(flawless.clean.done, 'цілий герой — ціль зарахована', JSON.stringify(flawless.clean));
-await page.waitForTimeout(2600); // той самий гард на відкладений _showVictory
 
 console.log('▸ v750: пороги 12/24/36 дають нову вагу нагороди');
 const thresholds = await page.evaluate(async () => {

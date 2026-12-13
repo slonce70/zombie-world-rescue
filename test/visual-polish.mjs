@@ -1,9 +1,9 @@
-import { chromium } from 'playwright';
+import { browserLaunch } from './_browser.mjs';
 import { waitForPage, makeCheck } from './_browser.mjs';
 import { ensureWebServer } from './_server.mjs';
 
 const { base: BASE, close: closeServer } = await ensureWebServer();
-const browser = await chromium.launch({ args: ['--use-angle=swiftshader'] });
+const browser = await browserLaunch({ args: ['--use-angle=swiftshader'] });
 const ctx = await browser.newContext({
   viewport: { width: 1280, height: 800 },
   deviceScaleFactor: 2,
@@ -62,11 +62,14 @@ const res = await page.evaluate(async () => {
   g.save.quality = 'high';
   g._applyQuality();
   const startRatio = g.pixelRatio;
-  g._fpsAcc = 1;
-  g._fpsN = 30;
-  g._lowFpsSec = 2;
-  g._highFpsSec = 0;
-  g._step(0.016, true, 0.016);
+  g._renderAt = 0;
+  g._fpsN = g._fpsAcc = 0;
+  // 15 справжніх кадрів за 3 с і ще 15 холостих кроків кооперативу.
+  for (let i = 1; i <= 15; i++) {
+    g._step(0.016, true, 0.016);
+    g._measureFrame(i * 200);
+  }
+  out.renderFps = g.fps;
   out.highStartRatio = startRatio;
   out.highDroppedRatio = g.pixelRatio;
   out.highAdaptive = startRatio > 1 && g.pixelRatio < startRatio && g.pixelRatio >= 1;
@@ -116,6 +119,7 @@ check(res.rampLifted, 'toon ramp is colored RGBA and darkest band lifted', JSON.
 check(res.colorRampShader, 'toon shader samples gradient ramp color');
 check(res.toonDither, 'toon materials enable dithering');
 check(res.terrainDither, 'terrain-like vertex-color materials enable dithering');
+check(res.renderFps === 5, 'FPS counts frames, excludes ticks and ignores the 50ms simulation cap', res.renderFps);
 check(res.highAdaptive, 'High quality can still adapt pixel ratio downward', JSON.stringify({ start: res.highStartRatio, dropped: res.highDroppedRatio }));
 check(res.hitstopStarted && res.hitstopScalesSimButNotTimer, 'hitstop slows sim without slowing run timer', JSON.stringify({ timerDelta: res.timerDelta, comboDelta: res.comboDelta }));
 check(res.longFrameTimerCapped, 'long frames do not jump run timer', JSON.stringify({ timerDelta: res.longFrameTimerDelta }));

@@ -20,9 +20,11 @@
   <meta name="twitter:image" content="https://slonce70.github.io/zombie-world-rescue/assets/og-image.png">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
+  <link rel="preload" href="./assets/rescue-dawn.webp" as="image">
   <link rel="stylesheet" href="./styles.css">
   <link rel="manifest" href="./manifest.json">
   <meta name="theme-color" content="#0d141c">
+  <link rel="icon" type="image/png" href="./assets/icon-192.png">
   <link rel="apple-touch-icon" href="./assets/icon-192.png">
   <script type="importmap">{ "imports": { "three": "./vendor/three.module.js" } }</script>
 </head>
@@ -34,9 +36,10 @@
     <div class="globe-top">
       <button id="btn-menu" class="btn globe-menu-btn">☰ Меню</button>
       <button id="btn-moon-globe" class="btn globe-act">🌙 Місяць</button>
-      <h1>🧟 ОПЕРАЦІЯ: <span class="accent">ПОРЯТУНОК СВІТУ</span></h1>
+      <h1><span class="operation">ОПЕРАЦІЯ</span> <span class="accent">ПОРЯТУНОК СВІТУ</span></h1>
       <p class="globe-sub">Зомбі захопили планету! Рятуй країни — сам або з друзями.</p>
     </div>
+    <button id="globe-beacon" type="button" hidden><strong></strong><span></span></button>
     <div class="globe-bottom">
       <button id="gift-chip" type="button" aria-label="Подарунок дня — забрати">🎁 Подарунок дня!</button>
       <button id="camp-quest-chip" type="button" aria-label="Квест табору — забрати нагороду">📌 Квест табору</button>
@@ -185,16 +188,32 @@
 
     <div id="mission-panel">
       <div class="panel-title">📋 ЗАВДАННЯ</div>
+      <button id="mission-toggle" type="button" aria-controls="mission-list" aria-expanded="false">
+        <span data-i18n="Завдання">Завдання</span><span id="mission-step"></span>
+      </button>
       <div id="mission-list"></div>
     </div>
 
     <div id="topright">
       <div id="coins"><span class="coin-icon">₴</span><span id="coins-value">0</span></div>
-      <canvas id="minimap" width="200" height="200"></canvas>
+      <button id="route-toggle" type="button" aria-expanded="false" aria-controls="route-map">
+        <canvas id="minimap" width="200" height="200"></canvas>
+        <span aria-hidden="true">Tab</span>
+      </button>
       <div id="xp-chip"><span id="xp-lvl">⭐ 1</span><div id="xp-bar"><div id="xp-fill"></div></div></div>
       <div id="diff-chip" style="display:none"></div>
       <div id="coop-room" style="display:none"></div>
     </div>
+
+    <section id="route-map" hidden>
+      <header>
+        <strong></strong>
+        <button id="route-zoom" type="button" hidden></button>
+        <span></span>
+        <button id="route-close" type="button">×</button>
+      </header>
+      <canvas width="896" height="896"></canvas>
+    </section>
 
     <div id="health">
       <div id="buffs"></div>
@@ -222,19 +241,19 @@
       <div class="scope-tick scope-t2"></div>
     </div>
 
-    <div id="combo"></div>
+    <div id="combat-info">
+      <div id="combo"></div>
+      <div id="bossbar">
+        <div id="boss-name">👑 ЗОМБІ-КОРОЛЬ БУЛЬ-БУЛЬ</div>
+        <div id="boss-bar-bg"><div id="boss-fill"></div></div>
+      </div>
+      <div id="horde-counter">🧟 Орда: <span id="horde-value">0</span></div>
+    </div>
 
     <div id="prompt">
       <div id="prompt-text"></div>
       <div id="prompt-bar"><div id="prompt-fill"></div></div>
     </div>
-
-    <div id="bossbar">
-      <div id="boss-name">👑 ЗОМБІ-КОРОЛЬ БУЛЬ-БУЛЬ</div>
-      <div id="boss-bar-bg"><div id="boss-fill"></div></div>
-    </div>
-
-    <div id="horde-counter">🧟 Орда: <span id="horde-value">0</span></div>
 
     <div id="banner" role="status" aria-live="polite" aria-atomic="true">
       <div id="banner-title"></div>
@@ -316,10 +335,10 @@
   </div>
 
   <!-- Оверлеї -->
-  <div id="overlay-loading" class="overlay show">
-    <div class="overlay-card">
-      <div class="spinner">🌍</div>
+  <div id="overlay-loading" class="overlay show" role="status">
+    <div class="level-loading-inner">
       <h2>Завантаження...</h2>
+      <div class="ll-bar"><div class="ll-fill"></div></div>
     </div>
   </div>
 
@@ -327,7 +346,6 @@
     <div class="level-loading-inner">
       <h1 id="ll-title">🇺🇦 УКРАЇНА</h1>
       <div class="ll-bar">
-        <div class="ll-zombie">🧟</div>
         <div class="ll-fill"></div>
       </div>
       <p id="ll-tip">Порада: тримай Shift, щоб бігти!</p>
@@ -929,7 +947,7 @@
   <script>
     // PWA: офлайн-кеш і встановлення на телефон
     if ('serviceWorker' in navigator) {
-      addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(() => {}));
+      addEventListener('load', () => navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).catch(() => {}));
     }
   </script>
 </body>

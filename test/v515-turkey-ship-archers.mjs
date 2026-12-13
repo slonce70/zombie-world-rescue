@@ -1,12 +1,7 @@
 import { mkdir } from 'node:fs/promises';
-import { chromium } from 'playwright';
-import { ensureWebServer } from './_server.mjs';
+import { openBrowserTest } from './_browser.mjs';
 
-const { base, close } = await ensureWebServer();
-const browser = await chromium.launch({ args: ['--use-angle=swiftshader', '--no-sandbox'] });
-const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
-const errors = [];
-page.on('pageerror', (e) => errors.push(e.message));
+const { BASE: base, page, errors, closeTest } = await openBrowserTest();
 await mkdir('test-results', { recursive: true });
 
 const assert = (ok, message, details = '') => {
@@ -25,6 +20,16 @@ try {
     const delegate = g.level.missions.delegate;
     const m = delegate.get('shiprescue');
     const river = g.level.world.rivers[0];
+    let horns = 0;
+    const horn = g.audio.ferryHorn;
+    g.audio.ferryHorn = () => { horns++; horn.call(g.audio); };
+    const dry = () => m.people.every(rig => {
+      const { x, y, z } = rig.group.position;
+      const world = g.level.world;
+      return !world.inWater(x, z) && world.groundH(x, z) > river.level &&
+        Math.abs(y - world.floorAt(x, z, y)) < 0.01;
+    });
+    const before = dry();
     const routeClearances = Array.from({ length: 11 }, (_, i) => {
       const t = i / 10;
       const x = m.dock.x + (m.shore.x - m.dock.x) * t;
@@ -53,6 +58,7 @@ try {
     targets.push(delegate._shipTarget(m) === m.dock ? 'dock' : 'shore');
     delegate._up_shiprescue(m, 8, input(), true); phases.push(m.phase);
     at(m.dock); delegate._up_shiprescue(m, 2, input(false, true), true); phases.push(m.state);
+    g.audio.ferryHorn = horn;
     return {
       objective: g.level.missions.objectives.find((o) => o.id === 'tur-rescue-ship')?.kind,
       halfway,
@@ -65,6 +71,11 @@ try {
       minRouteClearance: Math.min(...routeClearances),
       noFakeWater: !('water' in m),
       peopleOnShore: m.people.every((rig) => Math.abs(rig.group.position.x - river.pts[0][0]) > river.width * 0.82),
+      dry: before && dry(),
+      merged: m.ship.children.length === 2 && m.ship.children[0].isMesh &&
+        m.ship.children[1].children.length === 1 &&
+        m.ship.children[1].children[0].material === g.level.world.windowGlass,
+      horns,
     };
   });
   assert(ship.objective === 'shiprescue', 'у Туреччині є окреме завдання порятунку кораблем', JSON.stringify(ship));
@@ -74,15 +85,40 @@ try {
   assert(ship.riverCount === 1 && ship.waterMatchesRiver && ship.noFakeWater, 'корабель використовує справжній Босфор карти без окремої декоративної смуги', JSON.stringify(ship));
   assert(ship.minRouteClearance > 0.25, 'усі 148 метрів маршруту проходять над дном русла, а не крізь землю', JSON.stringify(ship));
   assert(ship.peopleOnShore, 'врятовані люди стоять на березі за межами води', JSON.stringify(ship));
+  assert(ship.dry, 'в обох портах під ногами трьох мешканців є підлога та сухий берег', JSON.stringify(ship));
+  assert(ship.merged, 'два меші порома, окремо корпус і вікна з підсвіткою', JSON.stringify(ship));
+  assert(ship.horns === 2, 'один гудок на кожен рейс', JSON.stringify(ship));
+  const landings = await page.evaluate(async () => {
+    const { Scene } = await import('three');
+    const { scaleMap } = await import('/src/mapsize.js');
+    const { COUNTRIES, getBiome } = await import('/src/countries.js');
+    const { World } = await import('/src/world.js');
+    const { disposeObject } = await import('/src/utils.js');
+    return ['small', 'standard', 'large', 'huge'].map(size => {
+      const { seed, map } = COUNTRIES.TUR;
+      const w = new World(new Scene(), seed, getBiome('TUR'), scaleMap(map, size));
+      let safe = 0;
+      for (const { landingX: x, site, top } of w.ports) {
+        for (const dz of [-2, 0, 2]) {
+          const z = site.z + dz, solved = w.collide(x, z, 0.35, top);
+          if (!w.inWater(x, z) && w.groundH(x, z) > w.rivers[0].level && w.floorAt(x, z, top) === top
+            && Math.hypot(solved.x - x, solved.z - z) < 0.01) safe++;
+        }
+      }
+      disposeObject(w.scene);
+      return { size, safe };
+    });
+  });
+  assert(landings.every(s => s.safe === 6), 'на всіх розмірах карти обидві пристані сухі і вільні для трьох мешканців', JSON.stringify(landings));
 
   await page.evaluate(() => {
     const g = window.__game;
     const delegate = g.level.missions.delegate;
     const m = delegate.get('shiprescue');
-    m.state = 'active'; m.phase = 'sailing'; m.sailT = 0.5;
+    m.state = 'active'; m.phase = 'sailing'; m.sailT = 0.5; m.riderMask = 0;
     delegate._setShipPosition(m, 0.5, false, false);
     const z = (m.dock.z + m.shore.z) / 2;
-    const px = m.dock.x + 21, pz = z + 14;
+    const px = m.dock.x - 15, pz = z - 10;
     g.level.player.pos.set(px, g.level.world.groundH(px, pz), pz);
     g.level.player.yaw = Math.atan2(px - m.ship.position.x, pz - m.ship.position.z);
     g.level.player.pitch = 0.02;
@@ -110,6 +146,5 @@ try {
   assert(errors.length === 0, 'у браузері немає помилок', errors.join('\n'));
   console.log('🎉 TURKEY SHIP + CASTLE ARCHERS ПРОЙДЕНО');
 } finally {
-  await browser.close();
-  close();
+  await closeTest();
 }

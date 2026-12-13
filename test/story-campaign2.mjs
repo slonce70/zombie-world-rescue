@@ -33,10 +33,7 @@ async function loadMapModule(name) {
   const mapPath = new URL(`../src/maps/${name}.js`, import.meta.url);
   const tmpPath = new URL(`./.tmp-map-${name}.mjs`, import.meta.url);
   const mapSource = await readFile(mapPath, 'utf8');
-  // portugal.js імпортує spainMap і спредить її — стабимо порожнім обʼєктом
-  // (storySites у portugal.js власні, тест перевіряє саме їх)
   const moduleSource = mapSource
-    .replace(/^import spainMap from '\.\/spain\.js';\n/m, 'const spainMap = {};\n')
     .replace(
       /^import .*;\n/m,
       'const ridge = () => 0;\nconst valley = () => 0;\nconst mesa = () => 0;\nconst dunes = () => 0;\nconst basin = () => 0;\nconst terraces = () => 0;\n',
@@ -76,8 +73,15 @@ assert.equal(shouldUseStoryMissions({ countryId: 'POL', modeId: 'campaign', isGu
 assert.equal(shouldUseStoryMissions({ countryId: 'DEU', modeId: 'campaign', isGuest: false, isCoop: false, isPlayground: false }), true);
 assert.equal(shouldUseStoryMissions({ countryId: 'LOST', modeId: 'campaign', isGuest: false, isCoop: false, isPlayground: false }), false);
 assert.equal(shouldUseStoryMissions({ countryId: 'UKR', modeId: 'storm', isGuest: false, isCoop: false, isPlayground: false }), false);
-assert.equal(shouldUseStoryMissions({ countryId: 'UKR', modeId: 'campaign', isGuest: true, isCoop: true, isPlayground: false }), false);
-assert.equal(shouldUseStoryMissions({ countryId: 'UKR', modeId: 'campaign', isGuest: false, isCoop: true, isPlayground: false }), false);
+for (const isGuest of [true, false]) {
+  const coop = { modeId: 'campaign', isGuest, isCoop: true, isPlayground: false };
+  assert.equal(shouldUseStoryMissions({ ...coop, countryId: 'UKR' }), true, 'Сонячне має спільний сюжет');
+  assert.equal(shouldUseStoryMissions({ ...coop, countryId: 'POL' }), false, 'польська кімната зберігає динамічний набір');
+  for(const countryId of ['DEU','FRA','ESP','PRT','ITA','SWE','EGY','JPN','CHN']) {
+    assert.equal(shouldUseStoryMissions({...coop,countryId}),true,'спільний маршрут '+countryId);
+  }
+  assert.equal(shouldUseStoryMissions({ ...coop, countryId: 'UKR', modeId: 'storm' }), false);
+}
 assert.equal(shouldUseStoryMissions({ countryId: 'UKR', modeId: 'campaign', isGuest: false, isCoop: false, isPlayground: true }), false);
 
 assert.deepEqual(storyPreview('UKR'), ['🆘', '📡', '🛡️', '🏗️']);

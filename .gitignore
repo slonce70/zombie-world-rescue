@@ -8,3 +8,6 @@ graphify-out/
 .superpowers/
 .worktrees/
 test-results/
+
+/dist/
+/.build-*/

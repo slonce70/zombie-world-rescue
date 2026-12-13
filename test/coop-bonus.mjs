@@ -39,8 +39,17 @@ async function playToVictory() {
   await B.evaluate(() => window.__game.test.god());
   // усі ОСНОВНІ місії виконуємо в хоста (гість дізнається через події)
   await A.evaluate(() => {
-    for (const m of window.__game.level.missions.missions) {
-      if (!m.optional && m.state !== 'done') window.__game.test.completeMission(m.id);
+    const g=window.__game;
+    // У Сонячному четверта обов’язкова ціль. Старий інтерфейс
+    // missions.missions має лише три слоти для сумісності.
+    const goals=g.test.storyObjectiveIds();
+    if(goals.length){
+      for(const id of goals)g.test.completeStoryObjective(id);
+      if(g.level.missions.objectives.some(o=>o.state!=='done'))throw Error('Незавершений сюжет');
+    }else{
+      for (const m of g.level.missions.missions) {
+        if (!m.optional && m.state !== 'done') g.test.completeMission(m.id);
+      }
     }
   });
   // добиваємо відкладені орди, поки не відкриється арена боса

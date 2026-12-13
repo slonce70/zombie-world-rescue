@@ -21,8 +21,8 @@ try {
 
   // примусово завдаємо ОДИН мелі-удол walker'ом і повертаємо завдану дозу (падіння HP).
   // playersMock: null → соло (coopMul=1); масив фейкових гравців → coopMul=N.
-  const measureMeleeHit = async (playersMock) =>
-    page.evaluate((mock) => {
+  const measureMeleeHit = async (playersMock, facing = true) =>
+    page.evaluate(({mock, facing}) => {
       const g = window.__game;
       const level = g.level;
       const zm = level.zombies;
@@ -53,6 +53,8 @@ try {
       const p = player.pos;
       const z = zm.spawn('walker', p.x + 0.3, p.z, {});
       // форсуємо стан атаки рівно перед спрацюванням удару (attackT>0.45, didHit=false)
+      // Напрямок при spawn випадковий. didHit фіксує спробу навіть спиною до цілі.
+      z.rig.group.rotation.y = facing ? Math.PI / 2 : -Math.PI / 2;
       z.state = 'attack';
       z.attackT = 0.46;
       z.didHit = false;
@@ -71,12 +73,14 @@ try {
 
       function zz_safe(zz) { return zz && zz.rig && zz.rig.group; }
       return { dealt: Math.round(dealt * 1000) / 1000, coopMul, didHit: z.didHit };
-    }, playersMock);
+    }, {mock:playersMock, facing});
 
+  const miss = await measureMeleeHit(true, false);
+  check(miss.didHit && miss.dealt === 0, 'Контрольна спроба спиною до гравця не знімає HP');
   const solo = await measureMeleeHit(null);
   check(solo.coopMul === 1, `соло: coopMul()=1 (отримано ${solo.coopMul})`);
   check(solo.didHit === true, `соло: мелі-удар спрацював (didHit=${solo.didHit})`);
-  check(solo.dealt > 0, `соло: walker завдав шкоди ${solo.dealt}`);
+  check(solo.dealt === 10, `соло: walker завдав шкоди ${solo.dealt}`);
 
   const coop2 = await measureMeleeHit(true);
   check(coop2.coopMul === 2, `кооп-мок: coopMul()=2 (отримано ${coop2.coopMul})`);

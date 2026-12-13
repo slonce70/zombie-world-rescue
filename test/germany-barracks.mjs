@@ -110,7 +110,8 @@ try {
       objectiveState: g.level.missions.get('deu-barracks').state,
       bossUnlocked: g.level.missions.bossUnlocked,
       groupGone: !mission.barracks.group.parent,
-      colliderGone: !g.level.world.colliders.includes(mission.barracks.collider),
+      colliderGone: !g.level.world.colliders.includes(mission.barracks.collider)
+        && mission.barracks.corners.every(c=>!g.level.world.colliders.includes(c)),
       occluderGone: !g.level.world.occluders.includes(mission.barracks.occluder),
       spawnStopped: g.level.zombies.list.filter((z) => z.barracksSpawn).length === beforeDestroyCount,
     };

@@ -203,7 +203,7 @@ body.map-editor-mode.touch-mode #tb-scope { display: none; }
 }
 .panel-title { color: var(--accent); font-weight: 900; font-size: 13px; letter-spacing: 2px; margin-bottom: 8px; }
 .story-objective {
-  color: #ffe58f; font-weight: 900; font-size: 13px; line-height: 1.35;
+  color: #ffe58f; font-weight: 900; font-size: 16px; line-height: 1.35;
   padding: 0 0 7px; margin-bottom: 5px; border-bottom: 1px solid rgba(255,255,255,.16);
   text-shadow: 0 1px 2px rgba(0,0,0,.65);
 }
@@ -212,6 +212,24 @@ body.map-editor-mode.touch-mode #tb-scope { display: none; }
 .mission.locked { color: #8aa3be; opacity: .72; }
 .mission.locked::after { content: ' 🔒'; }
 .mission .mi { margin-right: 4px; }
+#mission-toggle { display:none; }
+body.touch-mode #mission-panel.has-steps .panel-title { display:none; }
+body.touch-mode #mission-panel.has-steps { left:calc(10px + env(safe-area-inset-left)); top:calc(8px + env(safe-area-inset-top)); padding:0 12px 8px; max-width:min(28vw, 248px); min-width:min(28vw,200px); }
+.has-steps #mission-toggle {
+  display:flex; align-items:center; gap:8px; width:100%; min-height:44px; cursor:pointer;
+  background:none; border:0; color:#ffde7c; font:850 12px/1 var(--font); text-transform:uppercase;
+  letter-spacing:1px; pointer-events:auto; touch-action:manipulation;
+}
+#mission-step { margin-left:auto; color:#fff; font-variant-numeric:tabular-nums; }
+#mission-toggle::after { content:''; width:7px; height:7px; border:solid currentColor; border-width:0 2px 2px 0; transform:rotate(45deg); }
+#mission-toggle[aria-expanded=true]::after { transform:rotate(225deg); }
+.has-steps:not(.show-steps) .mission:is(.locked,.done) { display:none; }
+body.touch-mode .has-steps .story-objective { color:white; line-height:1.28; margin:0; padding:0 0 3px; border:0; }
+body.touch-mode .has-steps .mission.secondary { font-size:12px; }
+body.touch-mode .has-steps.show-steps #mission-list { max-height:56dvh; overflow:auto; pointer-events:auto; touch-action:pan-y; }
+body.touch-mode .has-steps .mission.locked { font-size:12px; color:#abc4db; opacity:1; }
+body.touch-mode .has-steps .mission.locked::after { content:''; }
+body.touch-mode .has-steps .mission.locked .mi { opacity:.64; }
 
 /* верх-право: монети + мінікарта */
 #topright { position: absolute; right: 18px; top: 18px; display: flex; flex-direction: column; align-items: flex-end; gap: 10px; }
@@ -406,44 +424,30 @@ body.banner-active #toasts { bottom: 12%; }
 .spinner { font-size: 64px; animation: spin 2.2s linear infinite; display: inline-block; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
-/* екран завантаження рівня */
-#overlay-level-loading {
-  background: linear-gradient(180deg, #15263c 0%, #1d3a55 55%, #234a38 100%);
+/* Ілюстрація не блокує запуск, на повільному з'єднанні видно градієнт і стан. */
+#overlay-loading, #overlay-level-loading {
+  align-items: flex-end; justify-content: flex-start; backdrop-filter: none;
+  padding: 0 6vw max(env(safe-area-inset-bottom), 5vh);
+  background: linear-gradient(0deg, #041128 0%, #041128cb 12%, #04112800 46%),
+    url('./assets/rescue-dawn.webp') 54% 26% / cover no-repeat, #0b1c34;
 }
-.level-loading-inner { text-align: center; width: min(560px, 86vw); }
-#ll-title {
-  color: #fff; font-size: clamp(34px, 6vw, 58px); font-weight: 900;
-  text-shadow: 0 4px 0 #16314e, 0 9px 28px rgba(0,0,0,.6);
-  animation: float-title 3s ease-in-out infinite;
+.level-loading-inner { text-align: left; width: min(660px, 88vw); color: #fff; }
+#overlay-loading h2, #ll-title {
+  color: #fff; font-size: clamp(24px, 5vmin, 50px); font-weight: 900;
+  text-shadow: 0 3px 0 #16314e, 0 5px 16px #000b; text-wrap: balance;
 }
 .ll-bar {
-  position: relative; height: 18px; margin: 38px 0 22px;
-  background: rgba(0,0,0,.45); border: 2px solid var(--ui-border); border-radius: 12px;
-  overflow: visible;
+  position: relative; height: 7px; margin: 15px 0;
+  background: #e4faff42; border-radius: 12px; overflow: hidden;
 }
 .ll-fill {
-  position: absolute; left: 0; top: 0; bottom: 0; width: 30%;
-  background: linear-gradient(90deg, #5ad465, #ffd23f);
-  border-radius: 9px;
-  animation: ll-progress 2.2s ease-in-out infinite;
+  position: absolute; inset: 0 auto 0 0; width: 40%; border-radius: 9px;
+  background: linear-gradient(90deg, #ffae2d, #ffea98);
+  animation: ll-progress 1.65s ease-in-out infinite alternate;
 }
-@keyframes ll-progress {
-  0% { width: 5%; }
-  60% { width: 80%; }
-  100% { width: 96%; }
-}
-.ll-zombie {
-  position: absolute; top: -34px; font-size: 30px;
-  animation: ll-walk 2.2s ease-in-out infinite;
-}
-@keyframes ll-walk {
-  0% { left: 2%; transform: scaleX(1) translateY(0); }
-  30% { transform: scaleX(1) translateY(-4px); }
-  60% { left: 76%; transform: scaleX(1) translateY(0); }
-  100% { left: 92%; transform: scaleX(1) translateY(-3px); }
-}
-#ll-tip { color: #ffd23f; font-weight: 800; font-size: clamp(14px, 2.2vw, 19px); text-shadow: 0 2px 6px rgba(0,0,0,.7); }
-
+@keyframes ll-progress { to { transform: translateX(150%); } }
+@media (prefers-reduced-motion: reduce) { .ll-fill { animation: none; width: 100%; } }
+#ll-tip { color: #ffdf79; font-weight: 800; font-size: clamp(14px, 2.2vw, 19px); text-shadow: 0 2px 6px #000c; }
 
 .controls-grid {
   display: grid; grid-template-columns: 1fr 1fr; gap: 8px 24px;
@@ -600,10 +604,10 @@ body.touch-mode #minimap { width: 116px; height: 116px; }
 /* монети стоять у колонці #topright НАД мінімапою (справа), а не окремим блоком ліворуч —
    так увесь верхній лівий простір вільний для службового рядка, і ніщо не накладається */
 body.touch-mode #coins { padding: 6px 12px; font-size: 17px; }
-body.touch-mode #bossbar { top: 48px; width: min(240px, 26vw); }
+body.touch-mode #bossbar { top: calc(64px + env(safe-area-inset-top)); width: min(240px, 26vw); }
 body.touch-mode #boss-name { font-size: 12px; letter-spacing: 1px; margin-bottom: 3px; }
 body.touch-mode #boss-bar-bg { height: 12px; }
-body.touch-mode #horde-counter { top: 108px; font-size: 14px; padding: 5px 14px; }
+body.touch-mode #horde-counter { top: calc(116px + env(safe-area-inset-top)); font-size: 14px; padding: 5px 14px; }
 body.touch-mode #combo { top: 46%; font-size: 26px; }
 body.touch-mode #xp-chip { display: none; }
 /* ⭐ чип складності лишається видимим і на телефоні — просто компактніший */
@@ -697,7 +701,6 @@ body.kid-mode .tb { width: 60px; height: 60px; font-size: 26px; }
 body.kid-mode .tb.tb-big { width: 92px; height: 92px; font-size: 40px; }
 body.kid-mode .tb.tb-small { width: 52px; height: 52px; font-size: 22px; }
 body.kid-mode #tb-dance,
-body.kid-mode #tb-camera,
 body.kid-mode #tb-scope { display: none; }
 /* сітка кластера мусить повторювати розмір кнопки Малюка (60px), інакше сусідні кнопки налазять */
 body.kid-mode #touch-right { grid-template-columns: repeat(3, 60px); gap: 8px; }
@@ -981,6 +984,26 @@ button.expedition-node:hover, .expedition-node.sel { border-color: #a78bfa; back
 }
 
 /* гардероб */
+.ward-outfit { display:grid; grid-template-columns: minmax(180px, 30%) minmax(0, 1fr); align-items:start; gap:16px; }
+.ward-stage { position:sticky; top:0; display:grid; justify-items:center; gap:6px; border-radius:18px; padding:16px 8px; color:#f9fbff;
+  background:radial-gradient(ellipse at 50% 45%, #387779, #192e4c 72%); border:1px solid #68dcd644; }
+.ward-stage canvas { display:block; width:100%; height:clamp(174px, 31dvh, 300px); touch-action:pan-y; cursor:grab; }
+.ward-stage canvas:active { cursor:grabbing; }
+.ward-stage small { color:#bcd3ec; text-align:center; font-weight:700; font-size:12px; }
+@media (max-width:640px) and (orientation:landscape) {
+  body.touch-mode.kid-mode #touch-util .tb { width:44px; height:44px; font-size:18px; }
+  body.touch-mode #touch-util { gap:3px; }
+}
+@media (max-width:560px) and (orientation:portrait) {
+  .ward-outfit { grid-template-columns:1fr; gap:0; }
+  .ward-stage { position:static; }
+}
+@media (max-height:500px) {
+  .ward-stage { padding:4px; gap:2px; }
+  .ward-stage small { display:none; }
+  .ward-stage canvas { height:clamp(86px, 29dvh, 180px); }
+}
+#overlay-wardrobe .panel-card.wide { width:min(940px,96vw); max-width:min(940px,96vw); }
 .ward-tabs { display: flex; gap: 8px; flex-wrap: wrap; margin: 0 0 10px; }
 .ward-section { color: var(--accent); font-weight: 900; font-size: 14px; letter-spacing: 1px; text-transform: uppercase; margin: 14px 0 8px; border-bottom: 1px solid var(--ui-border); padding-bottom: 4px; }
 .ward-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 10px; }
@@ -990,7 +1013,7 @@ button.expedition-node:hover, .expedition-node.sel { border-color: #a78bfa; back
 }
 .ward-card:hover { transform: translateY(-3px); border-color: var(--accent); }
 .ward-card.equipped { border-color: #58c14c; background: rgba(88, 193, 76, 0.14); }
-.ward-card.locked { opacity: 0.45; cursor: default; }
+.ward-card.locked { opacity: 0.68; cursor: default; }
 .ward-card.locked:hover { transform: none; border-color: var(--ui-border); }
 .ward-ico { font-size: 34px; }
 .ward-name { color: #fff; font-weight: 800; font-size: 14px; margin-top: 5px; }
@@ -1126,7 +1149,7 @@ body.storm-mode .shop-key-hint,
 body.no-shop-mode .shop-key-hint { display: none; }
 /* ✋ кнопка взаємодії: коли поряд є об'єкт (вежа/мегабокс/самокат/барикада) — пульсуюча жовта рамка.
    #tb-interact завжди видима, тож НЕ чіпаємо display — лише підсвітка. */
-#tb-interact.avail {
+#tb-interact.avail, #tb-jump.avail {
   border-color: var(--accent);
   background: rgba(255, 210, 63, 0.28);
   animation: tb-interact-pulse 0.9s ease-in-out infinite;
@@ -1206,6 +1229,17 @@ body.touch-mode #touch-coach.show { display: block; }
 .coach-tap { position: absolute; left: 0; right: 0; bottom: calc(18px + env(safe-area-inset-bottom));
   text-align: center; font-size: clamp(16px, 3vw, 22px); font-weight: 900; color: #ffd23f;
   animation: coach-pulse 1.3s ease-in-out infinite; }
+/* Три окремі зони. Межа джойстика така сама, як у TouchControls. */
+@media (orientation: landscape) {
+  .coach-zone { top: 10%; bottom: 12%; gap: 8px; }
+  .coach-left { width:45%; }
+  .coach-right { left:45%; right:auto; width:30%; border-left:none; }
+  .coach-fire { top:10%; bottom:12%; width:25%; right:0; justify-content:center; gap:8px; }
+  .coach-arrow { font-size:clamp(36px, min(9vw, 18dvh), 86px); line-height:1.28; }
+  .coach-label { font-size:clamp(16px, min(3.2vw, 7dvh), 30px); }
+  .coach-label small { font-size:max(12px,.56em); }
+  .coach-tap { color:#ffe07a; animation:none; }
+}
 @keyframes coach-pulse { 0%,100% { opacity: .6; } 50% { opacity: 1; } }
 
 /* ============ 🤝 Кооператив ============ */
@@ -1549,19 +1583,19 @@ body.touch-mode #touch-coach.show { display: block; }
 
 /* 🤝 чип кімнати в HUD: код + лічильник + множник зомбі */
 #coop-room {
-  background: rgba(13, 26, 38, 0.78); border: 2px solid rgba(77, 214, 168, 0.45);
-  border-radius: 12px; padding: 6px 12px; color: #d7efe5; font-weight: 800; font-size: 14px;
-  text-align: center; letter-spacing: 0.5px; cursor: pointer;
+  display:flex; align-items:center; gap:3px; padding:2px; pointer-events:auto;
+  background:rgba(13,26,38,.85); border:1px solid rgba(77,214,168,.55); border-radius:14px;
 }
-#coop-room b { color: #4dd6a8; letter-spacing: 2px; }
-/* 📤 «поділитись» просто в бою: зручний тап-таргет ≥40px */
-.coop-room-share {
-  display: inline-flex; align-items: center; justify-content: center;
-  min-width: 40px; min-height: 40px; margin-left: 2px; vertical-align: middle;
-  border-radius: 10px; cursor: pointer; font-size: 18px; line-height: 1;
-  background: rgba(77, 214, 168, 0.16);
+#coop-room button {
+  display:flex; align-items:center; justify-content:center;
+  min-width:44px; min-height:44px; border:0; border-radius:10px;
+  color:#e7fff5; cursor:pointer; font:800 14px/1.1 var(--font); touch-action:manipulation;
 }
-.coop-room-share:hover, .coop-room-share:focus { background: rgba(77, 214, 168, 0.3); outline: none; }
+#coop-room b { color:#66eac6; letter-spacing:2px; }
+.coop-room-ping { background:none; padding:0 10px; gap:7px; }
+#coop-room .coop-room-share { background:rgba(77,214,168,.16); font-size:18px; }
+#coop-room button:is(:hover,:focus-visible) { background:rgba(77,214,168,.31); }
+#coop-room button:focus-visible { outline:2px solid #fff; }
 
 /* 📣 колесо стікерів: сітка 3×4 на 12 штук — велика емодзі, підпис дрібним під нею.
    3 колонки тримаємо й на телефоні: на 375px кнопка виходить ~95px, палець влучає. */
@@ -2148,4 +2182,479 @@ body.touch-mode #touch-coach.show { display: block; }
 @media (max-width: 700px) {
   .community-item-title { font-size: 14px; }
   .community-item-meta { font-size: 12px; }
+}
+
+/* Екран операції. Глобус лишається доступним для перетягування між елементами. */
+#globe-ui {
+  padding: max(20px, 3vh, env(safe-area-inset-top)) 16px max(18px, 2.5vh, env(safe-area-inset-bottom));
+  color: #fff; background: linear-gradient(0deg, #030b1df5, #04122c88 15%, transparent 36%);
+}
+#globe-ui h1 { animation: none; line-height: 1.04; font-size: clamp(27px, 4.9vw, 7.3vh); }
+#globe-ui .operation {
+  display: flex; align-items: center; justify-content: center; gap: 14px;
+  letter-spacing: .36em; color: #b8f5ff; text-shadow: 0 0 14px #36bbee80;
+  font-size: clamp(12px, .27em, 17px); margin: 0 0 7px;
+}
+#globe-ui .operation::before, #globe-ui .operation::after {
+  content: ''; width: 9%; height: 2px; background: linear-gradient(90deg, transparent, #4dd9ff);
+}
+#globe-ui .operation::after { transform: rotate(180deg); }
+#globe-ui h1 .accent {
+  display: block; color: #ffda54; letter-spacing: -.038em; transform: skew(-7deg);
+  text-shadow: 0 2px #e79124, 0 5px #9e4a18, 0 8px #081127, 0 12px 19px #010818c0;
+}
+.globe-sub { margin-top: 12px; font-size: clamp(14px, 1.8vh, 18px); }
+.globe-bottom { gap: clamp(5px, 1.15vh, 12px); max-width: 100%; }
+#globe-compass {
+  color: #e1f5ff; background: #071831e6; font-size: 15px; font-weight: 750;
+  padding: 8px 16px; border: 1px solid #4b96bf80; border-radius: 10px; margin: 0;
+}
+#globe-ui .globe-play-row { gap: 12px; }
+#globe-ui .globe-play {
+  border: 1px solid #6298d6; border-radius: 14px; margin: 0; min-height: 48px;
+  padding: clamp(10px, 1.8vh, 18px) clamp(18px, 3vw, 50px); background: linear-gradient(#224d80,#15325e);
+  box-shadow: 0 4px 0 #0a1b32, 0 6px 16px #0006; font-size: clamp(15px, 1.6vw, 22px);
+}
+#globe-ui .front-btn {
+  background: linear-gradient(#ffe777, #ffc636 62%, #ffab21);
+  color: #34200d; border-color: #fff4b3;
+  box-shadow: 0 4px #af5810, 0 0 24px #ffa92a55; letter-spacing: -.015em;
+}
+#globe-ui .front-threat-dot {
+  background: currentColor; clip-path: polygon(0 0, 100% 50%, 0 100%); border-radius: 0;
+  width: 14px; height: 17px; animation: none;
+}
+#globe-ui .coop-btn { background: linear-gradient(#126c74,#0c444d); border-color: #5adacc; }
+#globe-ui button:focus-visible, .beast-view button:focus-visible, button.hq-beast:focus-visible {
+  outline: 3px solid #fff; outline-offset: 4px;
+}
+#globe-ui .globe-menu-btn, #globe-ui #btn-moon-globe {
+  min-height: 44px; background: #102744d9; border: 1px solid #9bcbff52; box-shadow: 0 3px 12px #0004;
+}
+#globe-progress { border: 0; font-size: 15px; padding: 4px 10px; background: none; box-shadow: none; }
+#globe-ui .globe-hint { font-size: 13px; color: #b0ccdf; }
+#globe-beacon {
+  --lift: clamp(28px, 4.8vh, 56px);
+  position: absolute; left: 0; top: 0; z-index: 1; padding: 8px 20px 10px;
+  border: 2px solid var(--marker); border-radius: 13px; background: #081934f5; color: #fff;
+  cursor: pointer; pointer-events: auto; font-family: var(--font); white-space: nowrap;
+  box-shadow: 0 6px 18px #00112bb0; min-height: 44px;
+}
+#globe-beacon strong { display: block; font-size: clamp(17px, 2.75vh, 30px); font-weight: 950; letter-spacing: .03em; }
+#globe-beacon span { font-size: clamp(12px, 1.72vh, 16px); color: var(--marker); font-weight: 800; }
+#globe-beacon::after {
+  content: ''; position: absolute; left: calc(50% - 10px); top: 100%; border: 10px solid transparent;
+  border-top: 12px solid var(--marker);
+}
+#globe-beacon:hover { background: #183564; }
+@media (min-width: 780px) and (min-height: 461px) {
+  #gift-chip, #camp-quest-chip { position: absolute; right: 2vw; font-size: 14px; padding: 8px 12px; animation: none; }
+  #gift-chip { top: 15vh; }
+  #camp-quest-chip { top: calc(15vh + 55px); }
+  #weekly-goal, #world-saved {
+    position: absolute; border: 1px solid #9bcbff40; background: #102744bb;
+    padding: 9px 12px; font-size: 13px; max-width: 24vw; min-width: 0;
+  }
+  #weekly-goal { bottom: 22px; left: 20px; }
+  #world-saved { bottom: 30px; right: 20px; }
+  .globe-hint { max-width: 49vw; }
+}
+@media (max-height: 660px) {
+  #globe-ui { padding-top: 12px; padding-bottom: max(10px,env(safe-area-inset-bottom)); }
+  #globe-ui .globe-hint, #globe-ui .globe-sub { display: none; }
+  #globe-ui .globe-play { min-height: 44px; padding: 10px 16px; }
+  #globe-beacon { --lift: 26px; padding: 4px 10px; }
+}
+@media (max-width: 779px) {
+  #globe-ui .globe-hint, #globe-ui .globe-sub, #globe-ui #globe-compass { display: none; }
+  #globe-ui .globe-play { padding: 8px; min-height: 44px; font-size: 14px; }
+  #globe-ui .globe-play-row { gap: 8px; width: 100%; }
+  #globe-ui .globe-bottom { gap: 7px; }
+  #globe-ui h1 { font-size: clamp(27px, 7.4vw, 38px); }
+  #globe-ui .globe-menu-btn, #globe-ui #btn-moon-globe { top: env(safe-area-inset-top); padding: 8px 12px; }
+  #globe-progress { font-size: 12px; padding: 3px 0; }
+  #weekly-goal { padding: 4px 10px; font-size: 12px; }
+  #gift-chip.show, #camp-quest-chip.show { animation: none; font-size: 13px; }
+}
+@media (max-width: 779px) and (orientation: portrait) {
+  #globe-ui .globe-top { padding-top: 47px; }
+  #globe-ui .globe-bottom { width: min(100%, 400px); }
+  #globe-ui .globe-play-row .front-btn { flex: 1 0 100%; font-size: 17px; }
+  #globe-ui .globe-play-row #btn-solo, #globe-ui .globe-play-row #btn-coop { flex: 1 1 calc(50% - 4px); font-size: 12px; }
+  #globe-beacon { --lift: 25px; }
+}
+@media (max-height: 460px) {
+  #globe-ui { padding-top: 8px; }
+  #globe-ui h1 { font-size: clamp(17px, 5.5vh, 27px); }
+  #globe-ui .operation { font-size: 10px; margin-bottom: 4px; }
+  #globe-ui .globe-menu-btn, #globe-ui #btn-moon-globe { top: 0; }
+  #globe-ui .globe-play { padding: 7px 12px; font-size: 13px; }
+  #globe-beacon { --lift: 20px; }
+  #globe-progress { font-size: 12px; padding: 0; }
+}
+
+/* База — польовий довідник з відкритими моделями. */
+.hq-index-link {
+  display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap;
+  width: 100%; gap: 5px 12px; min-height: 48px; padding: 10px 16px;
+  color: #fff; background: #193456; border: 1px solid #477197; border-radius: 12px;
+  font: 800 16px var(--font); cursor: pointer; text-align: left;
+}
+.hq-index-link span { font-size: 13px; color: #9de8ff; }
+.hq-index-link:hover, .hq-index-link:focus-visible { border-color: #9de8ff; }
+#hq-index { scroll-margin-top: 16px; }
+button.hq-beast {
+  position: relative; font-family: inherit; color: #fff; cursor: pointer;
+  background: linear-gradient(160deg, #224464, #122742);
+  border: 1px solid #477197; box-shadow: inset 0 1px #98e3ff20;
+  transition: border-color .14s, background-color .14s;
+}
+button.hq-beast:hover { border-color: #82e3fd; }
+button.hq-beast > span { display: block; }
+button.hq-beast::after {
+  content: '3D'; position: absolute; right: 7px; top: 7px;
+  color: #99ecff; font-size: 11px; font-weight: 900; letter-spacing: 1px;
+}
+button.hq-beast .hq-beast-desc { font-size: 12px; }
+button.hq-beast .hq-beast-n { color: #ffd865; font-weight: 800; }
+.hq-bestiary-bonus { grid-template-columns: minmax(0, 240px); }
+.beast-view {
+  width: min(94vw, 505px); max-width: none; max-height: 94dvh;
+  margin: auto; padding: 0; overflow: auto; overscroll-behavior: contain;
+  color: #f5fcff; background: #0c1932; border: 1px solid #659bc2; border-radius: 22px;
+  box-shadow: 0 20px 70px #020617aa; text-align: center;
+}
+.beast-view::backdrop { background: #020916bf; backdrop-filter: blur(7px); }
+.beast-head, .beast-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.beast-head { padding: 12px 16px; border-bottom: 1px solid #588fbc66; }
+.beast-head .beast-title { font-size: clamp(18px, 4vw, 26px); line-height: 1.03; font-weight: 950; }
+.beast-index { color: #82d9ee; font-weight: 850; font-size: 13px; white-space: nowrap; }
+.beast-view button, .ward-stage button {
+  min-width: 44px; height: 44px; cursor: pointer; border: 1px solid #7dbbef65;
+  border-radius: 14px; color: #fff; background: #153358cd; font: 800 24px/1 var(--font);
+}
+.beast-view button:disabled { visibility: hidden; }
+.beast-view button:hover, .ward-stage button:hover { filter: brightness(1.25); }
+.beast-stage {
+  position: relative; isolation: isolate; overflow: hidden;
+  height: clamp(205px, 53dvh, 435px);
+  background: radial-gradient(ellipse at 50% 62%, #277cb7, #124570 58%, #0b274b);
+}
+.beast-stage::before {
+  content: ''; position: absolute; inset: 0; z-index: -1;
+  background: linear-gradient(#a7ecff11 1px, transparent 1px), linear-gradient(90deg, #a7ecff11 1px, transparent 1px);
+  background-size: 36px 36px;
+}
+.beast-stage::after {
+  content: ''; position: absolute; bottom: 11%; width: 52%; height: 10%; left: 24%; z-index: -1;
+  border-radius: 50%; background: #0c305599; border: 1px solid #85edff;
+  box-shadow: 0 0 18px #3edffc88, inset 0 0 11px #39c7ff70;
+}
+.beast-canvas:not([hidden]) { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+.beast-canvas:active { cursor: grabbing; }
+.beast-canvas:focus-visible { outline: 2px solid #fff; outline-offset: -3px; }
+.beast-view .beast-prev, .beast-view .beast-next { position: absolute; top: calc(50% - 22px); font-size: 30px; }
+.beast-prev { left: 12px; }
+.beast-next { right: 12px; }
+.beast-hint {
+  position: absolute; bottom: 3%; left: 0; width: 100%; font-size: 13px;
+  color: #ceebff; font-weight: 700; pointer-events: none;
+}
+.beast-info { padding: 16px 21px 19px; }
+.beast-desc { font: 750 16px/1.38 var(--font); text-wrap: balance; }
+.beast-count { font-size: 15px; color: #a4ddec; font-weight: 800; }
+.beast-foot { margin-top: 15px; }
+.beast-view .beast-motion, .ward-stage .beast-motion {
+  padding: 0 22px; background: #ffd056; color: #332208;
+  border: 1px solid #ffe39a; font-size: 16px; box-shadow: 0 3px #ac6811;
+}
+@media (max-height: 510px) and (orientation: landscape) {
+  .beast-view[open] { width: min(94vw, 780px); display: grid; grid-template-columns: 53% 47%; grid-template-rows: auto 1fr; }
+  .beast-stage { grid-area: 1 / 1 / 3; height: 89dvh; }
+  .beast-head { padding: 8px; }
+  .beast-desc { font-size: 14px; }
+  .beast-info { align-self: center; padding: 8px 14px; }
+  .beast-foot { flex-wrap: wrap; justify-content: center; }
+}
+
+/* Сюжетні титри Сонячного, з урахуванням вирізу на телефоні. */
+.sunny-scene {
+  position: fixed; inset: 0; z-index: 76; pointer-events: none;
+  display: flex; align-items: flex-end; justify-content: center;
+  padding: 12px 12px max(5dvh, env(safe-area-inset-bottom));
+  background: linear-gradient(transparent 65%, #030c24a1);
+}
+.sunny-caption {
+  display: grid; gap: 4px; max-width: min(94vw, 630px); text-align: center;
+  padding: 12px 24px; background: #051729ec; border: 1px solid #78e1e65c;
+  border-radius: 14px; color: white; font: 800 clamp(15px, 2.4vmin, 21px)/1.28 var(--font);
+}
+.sunny-caption strong { color: #87f6d5; font-size: .79em; }
+.sunny-skip {
+  position: absolute; right: max(14px, env(safe-area-inset-right)); top: max(14px, env(safe-area-inset-top));
+  border: 1px solid #ffffff60; background: #051729db; color: white; border-radius: 14px;
+  min-height: 44px; padding: 8px 18px; font: 800 15px var(--font); cursor: pointer; pointer-events: auto;
+}
+.sunny-scene[data-scene="signal"] { align-items: flex-start; padding-top: 13dvh; background: none; }
+.sunny-scene[data-scene="signal"] .sunny-caption { max-width: min(74vw, 450px); font-size: clamp(13px, 2vmin, 17px); }
+.sunny-cinema #hud, .sunny-cinema #touch-ui, .sunny-cinema #toasts { display: none !important; }
+
+/* Розгорнута карта працює всередині HUD, не змінює стан кімнати. */
+#route-toggle {
+  position:relative; border:none; padding:0; border-radius:50%;
+  background:transparent; color:white; cursor:pointer; display:grid;
+  pointer-events:auto; touch-action:manipulation; font:inherit;
+}
+#route-toggle:disabled {pointer-events:none}
+#route-toggle span {
+  position:absolute; bottom:-3px; right:6px; min-width:31px; border-radius:8px;
+  padding:4px 6px; background:#142539; color:#ffe29c; font-size:12px;
+  border:1px solid #ffffff47; font-weight:800;
+}
+#route-toggle:disabled span {display:none}
+body.touch-mode #route-toggle span {font-size:0;min-width:0;right:0;bottom:0;padding:2px 6px}
+body.touch-mode #route-toggle span::before {content:"⤢";font-size:15px;line-height:18px}
+#hud:has(#route-map:not([hidden])) { z-index: 16; }
+#route-map {
+  --side:min(79vw, 78vh, 100vh - 60px, 736px);
+  --side:min(79vw, 78dvh, 100dvh - 60px, 736px);
+  position:absolute; inset:50% auto auto 50%; transform:translate(-50%,-50%);
+  width:calc(var(--side) + 10px); z-index:90; padding:0 5px 5px;
+  background:#132439; border:2px solid #d5efdc8a; border-radius:18px;
+  pointer-events:auto; touch-action:manipulation;
+  box-shadow:0 15px 70px #080f24c0; overflow:hidden; color:#f9eed1;
+}
+#route-map[hidden] {display:none}
+#route-map header {display:flex;align-items:center;gap:8px;padding-left:9px;min-height:44px}
+#route-map header strong {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#route-map header span {margin-left:auto;color:#9af7c0;white-space:nowrap;font-weight:900;font-size:clamp(12px,3.8vh,17px)}
+#route-map button {
+  min-height:44px;min-width:44px;font:700 29px/1 Arial;background:none;color:white;
+  border:0;padding:0;cursor:pointer;
+}
+#route-map canvas {width:100%;max-width:var(--side);margin:auto;height:auto;display:block;border-radius:12px}
+#route-map:has(#route-zoom:not([hidden])) {width:min(96vw,max(331px,var(--side) + 10px))}
+#route-map #route-close {flex:none}
+@media (max-height:640px), (max-width:640px) {
+  #route-map:has(#route-zoom:not([hidden])) header strong {display:none}
+  #route-map header {gap:4px;padding-left:4px}
+  #route-map header strong {font-size:clamp(12px,3.8vh,16px)}
+}
+@media (max-height:420px) {
+  #route-map header span {font-size:13px}
+}
+#route-map #route-zoom {
+  min-height:42px;font:800 clamp(12px,3.3vh,14px)/1 system-ui,sans-serif;
+  border:1px solid #78f3ce91;color:#94ffdc;background:#102942f5;border-radius:13px;
+  padding:0 9px;box-shadow:0 2px 9px #0e162a70;
+}
+#route-map #route-zoom[hidden]{display:none}
+#route-map #route-zoom:active {transform:translateY(1px)}
+
+
+
+/* Розділ кампанії залишає горизонт і дорогу відкритими. */
+#banner.chapter {
+  top:clamp(72px,12vh,114px);
+  width:fit-content;
+  max-width:min(47vw,568px);
+  padding:12px 24px 14px;
+  background:linear-gradient(108deg,#142939f2,#17253fe6);
+  box-shadow:0 6px 24px #0e234442;
+  border:1px solid #e7f2ef63;
+  border-radius:17px;
+}
+#banner.chapter #banner-title {font-size:clamp(17px,2vw,26px);letter-spacing:.03em;text-shadow:none}
+#banner.chapter #banner-sub {font-size:clamp(13px,1.18vw,16px);text-shadow:none;line-height:1.35;color:#ffe4a3}
+#prompt-bar.aim {
+  position:relative;height:14px;max-width:100%;
+  background:linear-gradient(90deg,#475865,#3f5679);
+  outline:1px solid #e8edde64;
+  margin:12px auto 2px;
+}
+#prompt-bar.aim:before, #prompt-bar.aim:after {
+  content:"";position:absolute;inset:0 auto 0 var(--ship);width:17.09%;
+  transform:translateX(-50%);background:repeating-linear-gradient(45deg,#158662 0 4px,#50e6a3 4px 8px);
+}
+#prompt-bar.aim:after {left:var(--beam);width:6px;background:#ffe38a;box-shadow:0 0 4px #000}
+#prompt-bar.aim.aligned {outline:2px solid #75ffb5}
+#prompt-bar.aim.aligned:after {background:white}
+#prompt-bar.aim #prompt-fill {display:none}
+body.touch-mode #prompt {max-width:min(362px,45vw);padding:8px 13px;bottom:20%}
+body.touch-mode #prompt-text {font-size:clamp(12px,1.9vw,16px)}
+body.touch-mode #prompt-bar {width:min(232px,35vw);margin-inline:auto}
+@media (max-height:550px) and (orientation:landscape) {
+  body.touch-mode #banner.chapter {
+    top:calc(82px + env(safe-area-inset-top));
+    left:50%;max-width:39vw;padding:7px 12px;border-radius:12px;
+  }
+  body.touch-mode #banner.chapter #banner-title {font-size:clamp(13px,2.1vw,18px)}
+  body.touch-mode #banner.chapter #banner-sub {display:none}
+}
+@media (max-width:739px) {
+  #banner.chapter {top:32%;max-width:54vw;padding:8px 12px}
+  #banner.chapter #banner-sub {display:none}
+}
+
+/* Під час серії повідомлень середина екрана лишається вільною.
+   Статуси мають власну смугу між панеллю місій і кнопками браузерної гри. */
+#combat-info { display: contents; }
+#toasts .toast[hidden] { display:none }
+#toasts,body.banner-active #toasts { bottom:7%; max-width:min(44vw,580px); }
+#toasts .toast { margin:0; transform:none; }
+body:not(.touch-mode) #combo { top:11%; left:31%; min-width:118px; font-size:23px; }
+body.touch-mode #combat-info {
+  position:absolute; top:calc(8px + env(safe-area-inset-top));
+  left:30%; width:27vw; min-height:40px;
+  display:flex; justify-content:center; align-items:center; gap:5px;
+}
+body.touch-mode #combat-info :is(#combo,#bossbar,#horde-counter) {
+  position:relative; inset:auto; min-width:0; width:auto; max-width:100%;
+  transform:none; box-sizing:border-box; margin:0; text-align:center;
+}
+body.touch-mode #combat-info #combo { display:none; padding:3px 8px 8px; line-height:1.15; font-size:18px; white-space:nowrap; }
+body.touch-mode #combat-info #combo.show { display:block; }
+body.touch-mode #combat-info #combo.pop { animation:meter-pop .19s ease-out; }
+body.touch-mode #combat-info .combo-next { margin-left:5px; font-size:11px; }
+body.touch-mode #combat-info #bossbar { flex:auto; padding:4px 8px; }
+body.touch-mode #combat-info #boss-name { font-size:12px; line-height:1.2; letter-spacing:0; text-overflow:ellipsis; overflow:hidden; white-space:nowrap; }
+body.touch-mode #combat-info #boss-bar-bg { height:9px; }
+body.touch-mode #combat-info #horde-counter { font-size:13px; white-space:nowrap; padding:5px 7px; }
+body.touch-mode #combat-info.tight .combo-next { display:none; }
+body.touch-mode #combat-info.tight #horde-counter { font-size:0; }
+body.touch-mode #combat-info.tight #horde-value { font-size:14px; }
+body.touch-mode #combat-info.tight #horde-value::before { content:'🧟 '; }
+body.touch-mode #combat-info.tiny:has(:is(#bossbar,#horde-counter).show) #combo { display:none; }
+body.touch-mode #combat-info.tiny #combo { font-size:15px; }
+@keyframes meter-pop {from{transform:scale(.88)}to{transform:scale(1)}}
+
+body.touch-mode #toasts, body.touch-mode #banner, body.touch-mode #banner.chapter {
+  top:calc(68px + env(safe-area-inset-top)); left:50%; bottom:auto;
+  width:fit-content; max-width:37vw; margin:0;
+  transform:translateX(-50%); pointer-events:none; text-align:center;
+}
+body.touch-mode #toasts .toast, body.touch-mode #banner, body.touch-mode #banner.chapter {
+  padding:7px 12px; border-radius:12px; border:1px solid rgba(208,229,255,.22);
+  background:rgba(12,26,43,.86); box-shadow:0 4px 12px #0e162a36;
+  line-height:1.23; overflow-wrap:anywhere; font-size:clamp(12px,1.61vw,15px);
+}
+body.touch-mode #banner.show { animation:notice-in .2s ease-out both; }
+body.touch-mode #banner #banner-title { font-size:clamp(14px,1.9vw,20px); letter-spacing:0; text-shadow:none; line-height:1.15; }
+body.touch-mode #banner #banner-sub { font-size:clamp(12px,1.42vw,15px); line-height:1.2; text-shadow:none; margin-top:3px; }
+body.touch-mode.banner-active #toasts { display:none; }
+body.touch-mode #prompt { line-height:1.19; }
+@keyframes notice-in {
+  from{opacity:0;transform:translate(-50%,-4px)}
+  to{opacity:1;transform:translate(-50%,0)}
+}
+@media (orientation:landscape) and (max-height:550px){
+  body.touch-mode #toasts, body.touch-mode #banner, body.touch-mode #banner.chapter { top:calc(56px + env(safe-area-inset-top)); }
+  body.touch-mode #prompt { bottom:calc(19% + env(safe-area-inset-bottom)); max-width:38vw; padding:5px 9px; }
+  body.touch-mode #prompt-bar { width:min(204px,31vw); height:7px; margin-top:5px; }
+  body.touch-mode #prompt-text { font-size:clamp(12px,1.63vw,15px); }
+  body.touch-mode .has-steps:not(.show-steps) .mission.secondary { display:none; }
+}
+@media (orientation:landscape) and (max-height:360px) {
+  body.touch-mode #banner #banner-sub { display:none; }
+  body.touch-mode #toasts .toast, body.touch-mode #banner, body.touch-mode #banner.chapter { padding:4px 7px; font-size:12px; }
+  body.touch-mode #banner #banner-title { font-size:13px; }
+  body.touch-mode #toasts .toast { line-height:1.1; }
+  body.touch-mode #prompt { bottom:16%; width:max-content; max-width:36vw; padding:4px 7px; }
+  body.touch-mode #prompt-text { font-size:12px; }
+}
+@media (prefers-reduced-motion:reduce) {
+  body.touch-mode #banner.show { opacity:1; animation:none; }
+  body.touch-mode #combat-info #combo.pop { animation:none; }
+}
+/* На малих екранах ширину правої колонки задає мінікарта. Для тачу
+   залишаємо принаймні 44 px навіть з відкритою адресною панеллю. */
+@media (orientation:landscape) and (max-height:550px) {
+  body.touch-mode #diff-chip { font-size:0; padding:2px 8px; line-height:1; }
+  body.touch-mode #diff-chip::after { content:'⭐ ' attr(data-star); font-size:12px; }
+  body.touch-mode #coins { font-size:15px; padding:5px 8px; gap:5px; }
+  body.touch-mode #ammo {
+    display:flex; flex-wrap:nowrap; align-items:baseline; gap:6px; max-width:32vw;
+    font-variant-numeric:tabular-nums; white-space:nowrap; line-height:1;
+    padding:6px 9px; border-radius:11px; background:#0b182abe;
+  }
+  body.touch-mode #ammo #weapon-name { min-width:17px; overflow:hidden; text-overflow:ellipsis; }
+  body.touch-mode #ammo #ammo-nums { font-size:20px; }
+  body.touch-mode #ammo .ammo-sep, body.touch-mode #ammo #ammo-reserve { font-size:15px; }
+  body.touch-mode #ammo #grenades { margin:0; }
+  body.touch-mode #ammo #gadget-chips { font-size:12px; margin:0; }
+  body.touch-mode #ammo #gadget-chips:empty {display:none}
+  body.touch-mode #prompt { bottom:calc(16% + env(safe-area-inset-bottom)); }
+  body.touch-mode #touch-util .tb.tb-small { width:44px; height:44px; font-size:19px; }
+  body.touch-mode #touch-right { bottom:calc(9px + env(safe-area-inset-bottom)); }
+}
+@media (orientation:landscape) and (max-height:390px) {
+  body.touch-mode {
+    --pad-button:clamp(44px,calc(50dvh - 110px),56px);
+    --pad-size:calc(var(--pad-button) * 3 + 10px);
+  }
+  body.touch-mode #touch-right {
+    gap:5px; grid-template-columns:repeat(3,var(--pad-button));
+  }
+  body.touch-mode #touch-right .tb { width:var(--pad-button); height:var(--pad-button); font-size:20px; }
+  body.touch-mode #touch-right .tb.tb-big {
+    width:calc(var(--pad-button) + 10px); height:calc(var(--pad-button) + 10px); font-size:28px;
+  }
+  body.touch-mode #ammo {
+    right:calc(18px + var(--pad-size) + env(safe-area-inset-right)); bottom:calc(9px + env(safe-area-inset-bottom));
+    max-width:min(36vw,calc(100vw - var(--pad-size) - 232px));
+  }
+  body.touch-mode #ammo #weapon-name { max-width:18px; font-size:14px; }
+  body.touch-mode #minimap { width:76px; height:76px; }
+  body.touch-mode #touch-util {right:calc(92px + env(safe-area-inset-right));gap:4px;}
+}
+@media (orientation:landscape) and (max-width:665px) {
+  body.touch-mode #minimap { width:68px; height:68px; }
+  body.touch-mode #health { width:calc(30vw - 14px); }
+  body.touch-mode #ammo { padding:5px 7px; gap:4px; max-width:35vw; }
+  body.touch-mode #ammo #ammo-nums { font-size:17px; }
+  body.touch-mode #ammo #ammo-reserve,body.touch-mode #ammo .ammo-sep {font-size:13px;}
+  body.touch-mode #ammo .ammo-sep {margin:0 1px}
+  body.touch-mode #prompt { max-width:35vw; }
+}
+
+/* У бою на телефоні збираємо групу під поточною ціллю, щоби екран
+   залишався відкритим для жестів. Уся смуга коду відкриває стікери. */
+body.touch-mode #hud.has-room {
+  --team-width:min(28vw,248px);
+  --team-left:calc(10px + env(safe-area-inset-left));
+}
+body.touch-mode #coop-room {
+  position:fixed; top:var(--team-top,116px); left:var(--team-left);
+  width:var(--team-width); padding:0; gap:0;
+}
+body.touch-mode #coop-room .coop-room-ping { flex:1; padding:0 3px; gap:4px; font-size:13px; }
+body.touch-mode #coop-room .coop-room-ping::before { content:'📣'; font-size:17px; }
+body.touch-mode #coop-room .room-label { display:none; }
+body.touch-mode #coop-room .room-size { font-size:11px; }
+body.touch-mode #team-panel {
+  top:calc(var(--team-top,116px) + 49px); left:var(--team-left); transform:none;
+  width:var(--team-width); flex-direction:row; gap:3px;
+}
+body.touch-mode .team-row { flex:1; min-width:0; padding:3px 5px 4px; border-radius:8px; }
+body.touch-mode .team-nick { white-space:nowrap; text-overflow:ellipsis; overflow:hidden; line-height:1.16; }
+body.touch-mode .team-nick:not(.dead) > span { display:none; }
+body.touch-mode .team-hp { height:4px; }
+body.touch-mode:has(#hud.has-room) #tb-ping { display:none; }
+@media (orientation:landscape) and (max-width:760px){
+  body.touch-mode #coop-room .coop-room-ping { flex-wrap:wrap; gap:0 4px; padding:3px 0; }
+  body.touch-mode #coop-room .room-size { width:100%; }
+}
+@media (orientation:landscape) and (max-height:550px){
+  body.touch-mode #hud.has-room #mission-panel:not(.show-steps) .story-objective {
+    font-size:clamp(12px,1.8vw,15px); line-height:1.2;
+  }
+  body.touch-mode #hud.has-room #mission-panel:not(.show-steps) .mission { display:none; }
+  body.touch-mode #hud.has-room #mission-panel.show-steps {
+    overflow:auto; max-height:calc(100dvh - 166px); pointer-events:auto; z-index:2;
+  }
+  body.touch-mode #overlay-ping .overlay-card { width:min(94vw,780px); padding:10px 12px; }
+  body.touch-mode #overlay-ping .panel-header { margin:0; }
+  body.touch-mode #overlay-ping .panel-header h2 { font-size:18px; }
+  body.touch-mode #ping-wheel { grid-template-columns:repeat(6,minmax(0,1fr)); gap:5px; }
+  body.touch-mode .ping-btn { overflow-wrap:anywhere; padding:5px 2px; }
 }

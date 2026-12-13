@@ -40,17 +40,13 @@ async function startRun() {
 }
 
 // Закриваємо магазин, валимо боса і читаємо стан цілі.
-// _onBossDied планує _showVictory через 2.4с — даємо таймеру згоріти під victoryShown=true,
-// щоб він не сплив уже в наступному забігу (той самий гард, що в test/stars.mjs).
 async function bossDied() {
-  const res = await page.evaluate(() => {
+  return page.evaluate(() => {
     const g = window.__game;
     g.shop.close();
     g.level.bus.emit('bossDied', null);
     return { shopUsed: !!g.level.shopUsed, done: g.test.secondaryState().done };
   });
-  await page.waitForTimeout(2600);
-  return res;
 }
 
 // Готує гаманець і купує один товар «як з магазину».

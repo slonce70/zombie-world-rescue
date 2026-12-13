@@ -117,6 +117,24 @@ export const BIOMES = {
     lampGlow: 0.85,
     signText: t('СЕЛО СОНЯЧНЕ'),
   },
+  // Атлантична затока. Вапняк, синя плитка, сухі трави, вода біля маяка.
+  atlantic: {
+    skyTop:0x328dc6, skyHorizon:0xffe7c2, skyBottom:0x7ecbd4,
+    fogColor:0xbadadf, fogNear:103, fogFar:384,
+    hemiSky:0xf8f8ff, hemiGround:0x83a6a6, hemiIntensity:1.21,
+    sunColor:0xffefcf, sunIntensity:1.93, sunPos:[-72,94,58],
+    sunDisc:0xffe4ad, sunDiscPos:[-255,289,340],
+    grass1:0x8db975, grass2:0x6ba08b, grass3:0xc2cb7d,
+    rock:0x997d69, peak:0xedd8ac, water:0x239dbf, riverbed:0x579f9a,
+    dirt:0xbe9d76, plaza:0xe5cc9a, arenaGround:0xb39971,
+    roadMain:0xdfbf9a, roadEdge:0xb69970,
+    treeGreens:[0x489879,0x569b70,0x90b166,0x759d4f],
+    pineGreens:[0x276453,0x347565,0x4a8f69],
+    pineRatio:.19, snow:false, snowfall:false,
+    housePalette:[0xfdf6e8,0xffefd7,0xf5ebd4,0xe5f0e2],
+    roofPalette:[0xb45137,0xe76f42,0xcc4934],
+    flowers:true, hay:false, lampGlow:1, signText:t('ПОРТ АТЛАНТИКИ'),
+  },
   // 🇮🇹 тепле середземноморське сонце Італії — теракота, кипариси, золоте світло
   italyMed: {
     skyTop: 0x3f8fe2, skyHorizon: 0xffe8c8, skyBottom: 0xdcc09c,
@@ -294,7 +312,12 @@ export const COUNTRIES = {
     extraZombie: null,
     shieldGuards: 2,
     boss: { name: t('👑 ЗОМБІ-КОРОЛЬ БУЛЬ-БУЛЬ'), hp: 1800, frost: false, style: 'king' },
-    banner: () => t('Виконай 3 завдання і переможи БОСА! ({k})', { k: keyHint('тягни джойстик до краю — біг', 'Shift — біг') }),
+    banner: level => {
+      const k = keyHint('тягни джойстик до краю — біг', 'Shift — біг');
+      return level?.missions?.sunny && level.missions._activeId === 'ukr-rescue'
+        ? t('Прямуй до 🆘 · {k}', { k })
+        : t('Виконай завдання і переможи боса! ({k})', { k });
+    },
     food: t('вареник'),
   },
   POL: {
@@ -362,7 +385,7 @@ export const COUNTRIES = {
     id: 'PRT', name: t('Португалія'), flag: '🇵🇹', seed: 4747,
     lat: 39.5, lon: -8.0,
     victoryTitle: t('🇵🇹 ПОРТУГАЛІЮ ЗВІЛЬНЕНО!'),
-    biome: 'spainSun',
+    biome: 'atlantic',
     map: portugalMap,
     difficulty: { hp: 2.15, dmg: 1.46, counts: 1.58 },
     coinReward: 650,

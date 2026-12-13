@@ -182,6 +182,81 @@ export class AudioMan {
   get t() { return this.ctx ? this.ctx.currentTime : 0; }
 
   // ---------- ефекти ----------
+  ferryHorn() {
+    if (!this.ctx || this.muted) return;
+    const t = this.t;
+    for (const delay of [0, 0.53]) {
+      this._osc('triangle', 196, t + delay, 0.46, 0.23, 191);
+      this._osc('sine', 294, t + delay, 0.39, 0.14, 288);
+    }
+    this._noise(t + 0.35, 1.4, 0.11, 'bandpass', 620, 0.7, 1700);
+  }
+
+  // Короткі місцеві сигнали. Лише одноразові вузли на наявній шині
+  // ефектів, без циклічного джерела або нових завантажень звуку.
+  landmark(id, step = 0) {
+    if (!this.ctx || this.muted) return;
+    const time=this.t;
+    const tone=(freq, delay, duration, volume, type='sine', end=null)=>
+      this._osc(type,freq,time+delay,duration,volume,end);
+    switch (id) {
+      case 'DEU':
+        this._noise(time,.58,.128,'lowpass',342,.92,124);
+        tone(74,.04,.86,.116,'triangle',138);
+        tone(202,.23,.22,.076,'triangle');
+        break;
+      case 'FRA':
+        this._noise(time,1.52,.185,'bandpass',380,.48,1730);
+        tone(244,.16,.9,.085,'sine',523);
+        tone(369,.37,1.13,.061,'sine',784);
+        break;
+      case 'ESP': {
+        const f=[659.25,523.25,392][step%3];
+        for (const [k,d,v] of [[1,1.65,.18],[2.006,.98,.088],[2.68,.37,.036],[4.09,.21,.019]]){
+          tone(k*f,0,d,v);
+        }
+        break;
+      }
+      case 'PRT':
+        for(const f of [172,218,341])tone(f,0,1.274,.077,'triangle',f*1.013);
+        this._noise(time+.119,1.33,.092,'bandpass',631,.8,230);
+        break;
+      case 'ITA':
+        this._noise(time,1.37,.11,'bandpass',1280,.58,564);
+        for(let i=0;i<5;i++)tone(490+i*47,.069*i,.179,.046,'sine',807+step*71+i*67);
+        break;
+      case 'SWE':
+        for(const [i,f] of [293.66,440,587.33,880].entries())tone(f,i*.173,2.01,.087,'sine',f*1.011);
+        break;
+      case 'EGY':
+        this._noise(time,1.74,.22,'lowpass',314,1,86);
+        tone(67,.064,1.6,.139,'triangle',39);
+        tone(393,.493,1.33,.063);
+        break;
+      case 'JPN': {
+        const f=[392,440,523,659,784,880,1047,1318][step%8];
+        tone(f,.014,1.315,.138);
+        tone(f*2.013,0,.341,.046);
+        break;
+      }
+      case 'CHN':
+        tone(114,0,1.41,.148,'sine',94);
+        for(const f of [173,272,385,421])tone(f,.049,1.76,.062);
+        this._noise(time,.326,.158,'lowpass',617,.6,154);
+        break;
+    }
+  }
+
+  castleBell() {
+    if (!this.ctx || this.muted) return;
+    const t = this.t;
+    for (const [freq, delay] of [[392, 0], [294, 0.55]]) {
+      this._osc('sine', freq, t + delay, 1.9, 0.22);
+      this._osc('sine', freq * 2.02, t + delay, 1.1, 0.11);
+      this._osc('sine', freq * 3.15, t + delay, 0.42, 0.07);
+    }
+  }
+
   shot(kind) {
     if (!this.ctx) return;
     const t = this.t;
@@ -620,11 +695,15 @@ export class AudioMan {
 
   // проиграти репліку; якщо інша ще звучить — пропустити (не черга!)
   // незавантажена репліка (сценки босів поза VOICE_IDS) граєтся одразу після довантаження
+  get voiceBusy() {
+    return !!this.storyLine || (this.ctx && this._voiceBusyUntil > this.ctx.currentTime);
+  }
+
   voice(id, vol = 1) {
-    if (this.muted || !this.ctx) return;
+    if (this.muted || !this.ctx || this.storyLine) return;
     const p = this._voiceBufs.get(id) || this._loadVoice(id);
     p.then((buf) => {
-      if (!buf || this.muted || this._voiceBusyUntil > this.ctx.currentTime) return;
+      if (!buf || this.muted || this.voiceBusy) return;
       const s = this.ctx.createBufferSource();
       s.buffer = buf;
       const g = this.ctx.createGain();

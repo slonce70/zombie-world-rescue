@@ -1,0 +1,122 @@
+{
+  "mode": "short",
+  "browser": "Chrome 159.0.8154.58",
+  "viewport": {
+    "width": 844,
+    "height": 390
+  },
+  "deviceScaleFactor": 2,
+  "quality": "auto",
+  "renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M3, Unspecified Version)",
+  "version": 800,
+  "country": "UKR",
+  "seed": 1377,
+  "cast": {
+    "runner-LOD1": 8,
+    "walker-LOD1": 24,
+    "tank-LOD1": 4
+  },
+  "firstLevelFrameMs": 606.1,
+  "spawn": {
+    "warmFrames": 4,
+    "warmMs": 66.6,
+    "intervals": 12,
+    "durationMs": 200,
+    "intervalMs": {
+      "min": 16.6,
+      "p50": 16.7,
+      "p95": 16.7,
+      "max": 16.7
+    },
+    "calls": {
+      "min": 244,
+      "p50": 244,
+      "p95": 244,
+      "max": 244
+    },
+    "triangles": {
+      "min": 340756,
+      "p50": 340756,
+      "p95": 340756,
+      "max": 340756
+    },
+    "textures": {
+      "min": 47,
+      "p50": 47,
+      "p95": 47,
+      "max": 47
+    },
+    "geometries": {
+      "min": 175,
+      "p50": 175,
+      "p95": 175,
+      "max": 175
+    },
+    "pixelRatio": {
+      "min": 1.5,
+      "p50": 1.5,
+      "p95": 1.5,
+      "max": 1.5
+    },
+    "hordeDrawn": {
+      "min": 0,
+      "p50": 0,
+      "p95": 0,
+      "max": 0
+    }
+  },
+  "horde": {
+    "warmFrames": 4,
+    "warmMs": 66.8,
+    "intervals": 12,
+    "durationMs": 199.9,
+    "intervalMs": {
+      "min": 16.6,
+      "p50": 16.7,
+      "p95": 16.7,
+      "max": 16.7
+    },
+    "calls": {
+      "min": 273,
+      "p50": 273,
+      "p95": 273,
+      "max": 273
+    },
+    "triangles": {
+      "min": 471934,
+      "p50": 471934,
+      "p95": 471934,
+      "max": 471934
+    },
+    "textures": {
+      "min": 83,
+      "p50": 83,
+      "p95": 83,
+      "max": 83
+    },
+    "geometries": {
+      "min": 178,
+      "p50": 178,
+      "p95": 178,
+      "max": 178
+    },
+    "pixelRatio": {
+      "min": 1.5,
+      "p50": 1.5,
+      "p95": 1.5,
+      "max": 1.5
+    },
+    "hordeDrawn": {
+      "min": 36,
+      "p50": 36,
+      "p95": 36,
+      "max": 36
+    }
+  },
+  "notes": [
+    "Headless Chrome on desktop. No physical phone.",
+    "Cold navigation to first observed level render, then consecutive rAF intervals with nearest-rank percentiles. GPU completion is not measured.",
+    "Stationary UKR spawn. Second sample adds 36 animated enemies held in formation. Drawn means submitted in the main pass, regardless of occlusion.",
+    "Three.js memory values count resources, not bytes. No external network or service worker."
+  ]
+}

@@ -33,7 +33,7 @@ const cfg = await page.evaluate(async () => {
 });
 check(cfg.exists && cfg.id === 'PRT', 'COUNTRIES.PRT існує', JSON.stringify(cfg));
 check(cfg.name === 'Португалія' && cfg.flag === '🇵🇹', 'назва і прапор Португалії', JSON.stringify({ name: cfg.name, flag: cfg.flag }));
-check(cfg.biome === 'spainSun' && cfg.hasBiome, 'біом spainSun зареєстровано', cfg.biome);
+check(cfg.biome === 'atlantic' && cfg.hasBiome, 'власний атлантичний біом зареєстровано', cfg.biome);
 check(!cfg.reward && cfg.coin === 650, 'нагорода — 650 монет, без weaponReward', JSON.stringify({ reward: cfg.reward, coin: cfg.coin }));
 check(cfg.extra === 'toro', 'extraZombie = toro', cfg.extra);
 check(cfg.bossStyle === 'matador' && cfg.bossHp > 0, `бос matador, ${cfg.bossHp} HP`);
@@ -57,6 +57,7 @@ const world = await page.evaluate(() => {
   return {
     country: window.__game.level.countryId,
     fountain: !!w.fountain,
+    harbor: w.rivers.length === 1 && w.layout.tower.x < 0 && Math.hypot(w.layout.warehouse.x-w.layout.tower.x,w.layout.warehouse.z-w.layout.tower.z)<70,
     floors: w.floors.length,
     loot: w.lootSpots.length,
     landmarks: window.__game.level.country.map.landmarks,
@@ -65,6 +66,7 @@ const world = await page.evaluate(() => {
   };
 });
 check(world.country === 'PRT', 'граємо PRT', JSON.stringify(world));
+check(world.harbor, 'берег і маяк поряд із доками');
 check(world.fountain, '⛲ площа з фонтаном збудована');
 check(world.landmarks.includes('cathedral') && world.landmarks.includes('oliveGrove')
   && world.landmarks.includes('plazaFountain') && world.landmarks.includes('birds'),

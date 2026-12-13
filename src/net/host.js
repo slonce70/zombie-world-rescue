@@ -231,13 +231,20 @@ export class HostNet {
       case 'dh': {
         const rp = this.remotes.get(from);
         const id = Number.isInteger(d.id) ? d.id : -1;
-        const target = level.world.destructibles?.[id];
-        if (!rp || !target || target.destroyed) return true;
+        const missions=level.missions?.delegate||level.missions;
+        const factory=d.id==='plant'&&level.countryId==='DEU'?missions?.get?.('barracks'):null;
+        const target=factory?factory.barracks:level.world.destructibles?.[id];
+        if(!rp||!target||target.destroyed||target.removed)return true;
+        if(factory&&(factory.state!=='active'||!(rp.health>0)))return true;
         const weaponId = idxToWeapon(d.w);
         const w = WEAPONS[weaponId] || WEAPONS.pistol;
         const reach = ((w.pellets ? 45 : (w.range || 140))) + 30;
-        const pos = target.mesh.getWorldPosition(this._tmpV);
+        const pos = (factory?target.group:target.mesh).getWorldPosition(this._tmpV);
         if (Math.hypot(pos.x - rp.pos.x, pos.z - rp.pos.z) > reach) return true;
+        if(factory){
+          missions.damageBarracks(clampDmg(d.dmg));
+          return true;
+        }
         if (level.world.damageDestructible(id, clampDmg(d.dmg))) {
           this._destroyedWorldIds.add(id);
           this.ev('dx', id);
@@ -372,6 +379,8 @@ export class HostNet {
     const muzzle = rp.muzzleWorld(this._tmpV).clone();
     if (d.e) level.effects.tracer(muzzle, new THREE.Vector3(d.e[0], d.e[1], d.e[2]));
     if (Math.hypot(rp.pos.x - level.player.pos.x, rp.pos.z - level.player.pos.z) < 70) level.audio.shot(weaponId);
+    // Усі рішення зграї приймає хост. Шум виникає біля самого гостя.
+    if (!w.melee) level.zombies.hearShot?.(rp.pos.x, rp.pos.z, w.noise || (w.flame ? 18 : 30));
     this.ev('sh', from, d.w, d.e || 0);
     // влучання: довіряємо гостю (сімейний кооп), але форму перевіряємо і шкоду санітизуємо
     if (Array.isArray(d.hits)) {
@@ -433,7 +442,16 @@ export class HostNet {
       // 🏘️ карта спільноти: єдиний вид взаємодії гостя. Хост сам звіряє індекси,
       // фазу, одноразовість і відстань — координатам гостя тут не вірять.
       case 'cmap': if (ms.useCmap) ms.useCmap(from, near, d); break;
+      case 'balloon': if(rp.health>0)ms.useBalloon?.(from,near); break;
+      case 'guardian': ms.turnGuardian?.(rp,d.i,d.rev); break;
+      case 'localTask': ms.useLocalTask?.(rp, d.i, d.rev); break;
+      case 'manorChest': ms.useManorChest?.(rp,d.i); break;
+      case 'entry': ms.useEntrance?.(rp,d.i,d.rev); break;
       case 'barn': if (ms.useBarn) ms.useBarn(from, near); break;
+      case 'vtool':
+      case 'vnode':
+        if (ms.sunny && rp.health > 0) ms.useVillage(rp, d.kind, d.i, near);
+        break;
       case 'crate': if (ms.useCrate) ms.useCrate(from, near); break;
       case 'supply': if (ms.useSupply) ms.useSupply(from, d.i, near); break;
       case 'escort': if (ms.useEscort) ms.useEscort(from, near); break;
@@ -732,6 +750,9 @@ export class HostNet {
     for (const zb of level.zombies.list) {
       if (zb.state === 'dead' || zb.gone) continue;
       const o = {};
+      const state = packZombieState(zb, !!zb._netMoving);
+      if (state) o.b = state;
+      if (zb.telegraph > 0) o.yaw = r2(zb.rig.group.rotation.y);
       if (zb.golden) o.g = 1;
       if (zb.elite) o.e = 1;
       if (zb.sleeping) o.sl = 1;

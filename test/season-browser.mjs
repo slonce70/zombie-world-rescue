@@ -104,6 +104,77 @@ check(rollover.claimed === 0 && rollover.progress === 0,
 check(rollover.carried.length === 1 && rollover.carried[0].endsWith(compass.pending) && rollover.claimable === 1,
   'виконана й незабрана сходинка переїхала в новий сезон', JSON.stringify(rollover));
 
+console.log('▸ Реальні фінали Арени й Шторму → сезон');
+const runs = await page.evaluate(async () => {
+  const g = window.__game;
+  const { seasonState, SEASON_EPOCH_WEEK, SEASON_WEEKS } = await import('/src/season.js');
+  // Сезон №2 містить обидва режими. До першої гри панель сезону не відкриваємо.
+  g._weekIndex = () => SEASON_EPOCH_WEEK + SEASON_WEEKS;
+  g.save.season = null;
+  g.save.modeWins = {};
+  g.save.arenaBest = 1;
+  g.save.stormBest = { UKR: { wave: 8, time: 100 } };
+  const done = (id) => seasonState(g.save, g._weekIndex()).steps.find((s) => s.id === id).done;
+  await g.startLevel('UKR', { arena: true });
+  const rush = g.level.bossRush;
+  rush.idx = rush.total - 1;
+  g.level.stats.time = 120;
+  rush.onBossDied();
+  g._endArenaRun(); // повторний сигнал завершення не додає перемоги
+  const arena = done('arena1');
+  g.endLevel();
+
+  await g.startLevel('UKR', { arena: true });
+  g.level.bossRush.idx = g.level.bossRush.total - 1;
+  g._endArenaRun(); // останнього боса так і не перемогли
+  g.endLevel();
+
+  const storm = [];
+  for (const wave of [4, 5]) {
+    await g.startLevel('UKR', { storm: true });
+    g.level.storm.wave = wave;
+    g._endStormRun();
+    g._endStormRun();
+    storm.push(done('storm1'));
+    g.endLevel();
+  }
+  const stored = JSON.parse(localStorage.getItem('zr-save-v1'));
+  return { arena, storm, wins: stored.modeWins, claims: seasonState(stored, g._weekIndex()).claimable };
+});
+check(runs.arena && runs.wins.arena === 1, 'лише повна Арена, навіть без рекорду', JSON.stringify(runs));
+check(!runs.storm[0] && runs.storm[1] && runs.wins.storm === 1,
+  'лише з 5-ї хвилі Шторму, навіть без рекорду', JSON.stringify(runs));
+check(runs.claims === 2, 'обидві нагороди доступні після завантаження сейва', JSON.stringify(runs));
+
+console.log('▸ Ветеран рятує країну повторно й отримує подяку на Базі');
+const veteran = await page.evaluate(async () => {
+  const g = window.__game;
+  const { CAMPAIGN_ORDER } = await import('/src/countries.js');
+  const { seasonState, SEASON_EPOCH_WEEK, SEASON_WEEKS } = await import('/src/season.js');
+  g._weekIndex = () => SEASON_EPOCH_WEEK + SEASON_WEEKS * 3;
+  g.save.season = null;
+  g.save.liberated = Object.fromEntries(CAMPAIGN_ORDER.map((id) => [id, true]));
+  g.save.friends = { ...g.save.liberated };
+  g.save.worldSaved = 1;
+  g.save.friendThanks = '';
+  g.save.missionRuns = { UKR: 3 };
+  const before = seasonState(g.save, g._weekIndex()).claimable;
+  g.enterHQBase();
+  g.hqbase.tapFirstFriend();
+  g.exitHQBase();
+  await g.startLevel('UKR');
+  g._showVictory();
+  g.endLevel();
+  g.renderPassPanel();
+  const claims = [...document.querySelectorAll('[data-season-claim]')].map((el) => el.dataset.seasonClaim);
+  document.querySelector('[data-season-claim="replay1"]')?.click();
+  const stored = JSON.parse(localStorage.getItem('zr-save-v1'));
+  return { before, claims, title: stored.titles.includes('season_hero'), remaining: seasonState(stored, g._weekIndex()).claimable };
+});
+check(!veteran.before && veteran.claims.includes('thanks1') && veteran.claims.includes('replay1'),
+  'повторна перемога й щоденна подяка відкривають дві нагороди', JSON.stringify(veteran));
+check(veteran.title && veteran.remaining === 1, 'титул за фінал доступний після кампанії', JSON.stringify(veteran));
+
 check(errors.length === 0, 'у браузері немає JS-помилок', errors.join(' | '));
 
 await closeTest();

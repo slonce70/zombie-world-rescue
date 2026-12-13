@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Волоцюга · Порятунок світу</title>
+  <script type="importmap">{"imports":{"three":"../../vendor/three.module.js"}}</script>
+  <link rel="stylesheet" href="lab.css">
+</head>
+<body>
+  <main>
+    <header>
+      <div><small>Порятунок світу &nbsp; / &nbsp; Етап 1А</small><h1>Волоцюга</h1></div>
+      <a href="../../?lang=uk">До гри <span>↗</span></a>
+    </header>
+    <section id="stage" aria-label="Порівняння двох моделей">
+      <div class="labels">
+        <div><b>Гра · v790</b><span id="current"></span></div>
+        <div><b>Blender · прототип</b><span id="candidate"></span></div>
+      </div>
+      <canvas tabindex="0" aria-label="Перетягни або натисни стрілки, щоб обертати обидві моделі"></canvas>
+      <div id="notice" role="status">Завантажую моделі…</div>
+      <div class="hint">↔ &nbsp; Потягни, щоб обертати</div>
+    </section>
+    <div class="controls">
+      <div class="control">
+        <small>Деталізація</small>
+        <div class="buttons" role="group" aria-label="Деталізація Blender">
+          <button data-lod="0" aria-pressed="true">Близько</button>
+          <button data-lod="1" aria-pressed="false">Середня</button>
+          <button data-lod="2" aria-pressed="false">Далеко</button>
+        </div>
+      </div>
+      <div class="control">
+        <small>Поза</small>
+        <div class="buttons" role="group" aria-label="Поза">
+          <button data-action="idle" aria-pressed="true">Спокій</button>
+          <button data-action="walk" aria-pressed="false">Хода</button>
+          <button data-action="run" aria-pressed="false">Біг</button>
+          <button data-action="die" aria-pressed="false">Падіння</button>
+        </div>
+      </div>
+      <div class="control">
+        <small>Перегляд</small>
+        <div class="buttons">
+          <button id="light" aria-pressed="false">Ніч</button>
+          <button id="pause" aria-pressed="false">Пауза</button>
+          <button id="reset">Скинути</button>
+        </div>
+      </div>
+    </div>
+    <p>Обидві моделі рухає та сама анімація гри. Масштаб однаковий, щоб можна було порівняти силуети й побачити втрату деталей. Перемикач змінює лише сітку прототипу.</p>
+  </main>
+  <script type="module" src="lab.js"></script>
+</body>
+</html>

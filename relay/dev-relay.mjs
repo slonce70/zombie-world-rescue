@@ -9,7 +9,8 @@ import { createServer } from 'http';
 import { WebSocketServer } from 'ws';
 import { cleanNickSrv, cleanCountrySrv } from '../worker/nick.mjs';
 import { cleanProfileSrv, safeInt } from '../worker/profile.mjs';
-import { routeBatch } from '../worker/route.mjs';
+import { routeBatch, freeGuestSlot, guestReservation, MAX_PLAYERS } from '../worker/route.mjs';
+import { compareSave, saveSnapshot } from '../worker/save-revision.mjs';
 import {
   COMMUNITY_CID_RE,
   COMMUNITY_PUBLISH_BODY_BYTES,
@@ -19,7 +20,6 @@ import {
 const PORT = parseInt(process.env.PORT || '8742', 10);
 const HOST = process.env.RELAY_HOST || '127.0.0.1';
 const BOOT_TOKEN = `${process.pid}-${Date.now().toString(36)}`;
-const MAX_PLAYERS = 4;
 const HOST_GRACE_MS = 30_000;
 const MAX_WS_BYTES = 65536;
 const MAX_BATCH_ITEMS = 128;
@@ -286,14 +286,13 @@ const httpServer = createServer(async (req, res) => {
       const cid = typeof d.cid === 'string' && COMMUNITY_CID_RE.test(d.cid) ? d.cid : '';
       if (!cid || typeof d.data !== 'string' || !d.data
         || Buffer.byteLength(d.data, 'utf8') > SAVE_MAX_BYTES) return jsonRes(res, { error: 'bad' }, 400);
-      try { JSON.parse(d.data); } catch (e) { return jsonRes(res, { error: 'bad' }, 400); }
       const now = Date.now();
-      const last = saveLastPut.get(cid) || 0;
-      if (now - last < SAVE_PUT_COOLDOWN) return jsonRes(res, { error: 'slow' }, 429);
+      const { status, body, unchanged } = compareSave(d, saves.get(cid), now, saveLastPut.get(cid), SAVE_PUT_COOLDOWN);
+      if (status !== 200 || unchanged) return jsonRes(res, body, status);
       saveLastPut.set(cid, now);
       if (saveLastPut.size > 5000) saveLastPut.clear();
-      saves.set(cid, { data: d.data, ts: now });
-      jsonRes(res, { ok: true, ts: now });
+      saves.set(cid, { data: d.data, ts: body.ts });
+      jsonRes(res, body);
     }, res);
     return;
   }
@@ -302,8 +301,8 @@ const httpServer = createServer(async (req, res) => {
     const cid = COMMUNITY_CID_RE.test(rawCid) ? rawCid : '';
     if (!cid) return jsonRes(res, { error: 'bad' }, 400);
     const s = saves.get(cid);
-    if (!s) return jsonRes(res, { error: 'none' }, 404);
-    jsonRes(res, { data: s.data, ts: s.ts });
+    if (!s) return jsonRes(res, { error: 'none', rev: 0 }, 404);
+    jsonRes(res, saveSnapshot(s));
     return;
   }
   if (url.pathname === '/save/link' && req.method === 'POST') {
@@ -330,7 +329,7 @@ const httpServer = createServer(async (req, res) => {
       const cid = saveLinks.get(code);
       const s = cid && saves.get(cid);
       if (!s) return jsonRes(res, { error: 'none' }, 404);
-      jsonRes(res, { cid, data: s.data, ts: s.ts });
+      jsonRes(res, { cid, ...saveSnapshot(s) });
     }, res);
     return;
   }
@@ -407,7 +406,7 @@ wss.on('connection', (ws, req) => {
   let room = rooms.get(code);
   if (create) {
     if (room && room.sockets.has(1)) { send(ws, { t: 'err', code: 'taken' }); ws.close(); return; }
-    if (!room) { room = { sockets: new Map(), nextId: 2, hostTimer: null, keys: new Map() }; rooms.set(code, room); }
+    if (!room) { room = { sockets: new Map(), nextId: 2, reserved: {}, hostTimer: null, keys: new Map() }; rooms.set(code, room); }
   } else if (!room) {
     send(ws, { t: 'err', code: 'noroom' }); ws.close(); return;
   }
@@ -415,14 +414,16 @@ wss.on('connection', (ws, req) => {
 
   let id, validResume = false;
   if (create) id = 1;
-  else if ((resumeId === 1 || resumeId >= 2) && resumeKey && room.keys.get(resumeId) === resumeKey) {
+  else if (resumeId >= 1 && resumeId <= MAX_PLAYERS && resumeKey && room.keys.get(resumeId) === resumeKey) {
     // resume чесний лише з правильним секретом слота (дзеркалить воркер: анти-перехоплення pid)
     validResume = true;
     if (!room.sockets.has(resumeId) && room.sockets.size >= MAX_PLAYERS) { send(ws, { t: 'err', code: 'full' }); ws.close(); return; }
     id = resumeId;
   } else {
     if (room.sockets.size >= MAX_PLAYERS) { send(ws, { t: 'err', code: 'full' }); ws.close(); return; }
-    id = room.nextId++;
+    id = freeGuestSlot(room.sockets, room.nextId, room.reserved);
+    if (!id) { send(ws, { t: 'err', code: 'full' }); ws.close(); return; }
+    room.nextId = id === MAX_PLAYERS ? 2 : id + 1;
   }
 
   if (id === 1 && room.hostTimer) { clearTimeout(room.hostTimer); room.hostTimer = null; }
@@ -457,9 +458,13 @@ wss.on('connection', (ws, req) => {
     }
   });
 
-  ws.on('close', () => {
+  ws.on('close', (status, reason) => {
     if (room.sockets.get(id) !== ws) return; // вже замінений реконектом
     room.sockets.delete(id);
+    if (id !== 1) {
+      room.reserved[id] = guestReservation(status, reason);
+      if (!room.reserved[id]) room.keys.delete(id);
+    }
     for (const [, sock] of room.sockets) send(sock, { t: 'peer', id, on: false });
     console.log(`[relay] ${code}: -${id} (${room.sockets.size} лишилось)`);
     if (id === 1) {

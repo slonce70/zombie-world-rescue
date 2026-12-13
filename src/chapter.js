@@ -61,6 +61,11 @@ export class Chapter {
   }
   _stepComplete(st) {
     if (this.allDone) return; // фінальний крок → банер, не тост
+    const story = this.game.level?.missions;
+    if (st.id === 'enterLevel' && story?.sunny && story._activeId === 'ukr-rescue') {
+      this.game.hud?.toast(t('Люди сховалися в хліві. Відкрий двері й виведи їх.'), 5);
+      return;
+    }
     const next = CHAPTER1.steps.find((s) => !this.stepDone(s));
     if (this.game.hud) this.game.hud.toast(next
       ? t('✅ {s}  Далі: {n}', { s: st.title, n: next.title })

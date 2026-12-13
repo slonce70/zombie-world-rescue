@@ -106,6 +106,26 @@ try {
   check('старий сокет хоста закрито після resume=1', hostOldClosed || host.ws.readyState === WebSocket.CLOSED);
   const hostPeerOff = g3.messages.find((m) => m.t === 'peer' && m.id === 1 && m.on === false);
   check('reconnect хоста НЕ шле peer-off для pid=1 (гості не бачать «хост зник»)', !hostPeerOff);
+  const leave = (ws, reason) => new Promise(resolve => {
+    ws.once('close', resolve);
+    ws.close(1000, reason);
+  });
+  await leave(g3.ws, ''); // тимчасовий розрив
+  await sleep(50);
+  const held = await connect('');
+  opened.push(held.ws);
+  check('місце відсутнього гостя тимчасово зарезервовано', held.msg.code === 'full');
+  let visitor = g4;
+  for (let i = 1; i <= 5; i++) {
+    await leave(visitor.ws, 'leave');
+    await sleep(50);
+    visitor = await connect('');
+    opened.push(visitor.ws);
+    check('новий учасник має місце 4 після виходу попередника, спроба ' + i, visitor.msg.you === 4);
+  }
+  const returned = await connect('&resume=3&resumeKey=' + encodeURIComponent(g3.msg.rk));
+  opened.push(returned.ws);
+  check('гравець повернувся на місце 3 після п’яти замін у сусідньому слоті', returned.msg.you === 3);
 } catch (e) {
   failures++;
   console.error('❌ ТЕСТ ВПАВ:', e.message);

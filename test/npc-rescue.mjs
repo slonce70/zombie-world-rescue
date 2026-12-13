@@ -65,10 +65,12 @@ st = await page.evaluate(async () => {
   window.__game.level.missions.bossUnlocked = true; // всі основні місії зроблено
   window.__game.test.teleport(c.cageX + 120, c.cageZ + 120); // гравець далеко
   c.update(0.1, { down: () => false }, true);
+  c.update(0.1, { down: () => false }, true);
   window.__game.hud.toast = orig;
-  return { hintShown: c.hintShown, beam: !!c.beam, toastHint: toasts.some((tx) => /схован|hidden|спрятан/i.test(tx)) };
+  return { hintShown: c.hintShown, beam: !!c.beam, onMap: c.onMap,
+    toastHint: toasts.length === 1 && toasts[0].includes(c.friend.name()) && /карт|map/i.test(toasts[0]), toasts };
 });
-check(st.hintShown && st.toastHint, 'після місій — одноразовий хінт-тост про схованого друга', JSON.stringify(st));
+check(st.hintShown && st.toastHint && st.onMap, 'після місій друг з’являється на карті з однією підказкою про його ім’я та маршрут', JSON.stringify(st));
 check(st.beam, 'вейпоінт-промінь наведено на клітку', JSON.stringify(st));
 
 // 5) реплей після порятунку → клітка не спавниться (друг уже в таборі)

@@ -22,7 +22,7 @@ const check = makeCheck(() => failed++);
 
 // 1. Глобус
 await page.goto(BASE + '/?test&fresh');
-await page.waitForTimeout(4500);
+await page.waitForFunction(() => window.__game?.state === 'globe' && window.__game.globe.ready);
 await shot(page, '01-globe');
 const s1 = await page.evaluate(() => window.__game && window.__game.test.state());
 console.log('GLOBE STATE:', JSON.stringify(s1));
@@ -31,7 +31,7 @@ check(s1 && s1.state === 'globe', `стартуємо на глобусі (state
 
 // 2. Вхід у рівень напряму
 await page.goto(BASE + '/?test&fresh&country=UKR');
-await page.waitForTimeout(6000);
+await page.waitForFunction(() => window.__game?.state === 'level' && window.__game.level.stats.time > 0);
 await shot(page, '02-level-spawn');
 const s2 = await page.evaluate(() => window.__game.test.state());
 console.log('LEVEL STATE:', JSON.stringify(s2));

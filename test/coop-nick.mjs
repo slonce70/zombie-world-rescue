@@ -84,7 +84,7 @@ const r2 = await page.evaluate(async () => {
   const malicious = coop.sanitizeRosterEntry({
     pid: 3, nick: 'Оля', role: 'root', rank: 99, skin: 'toString', tracer: 'constructor',
     dance: '__proto__', pet: 'toString', hero: { shirt: 'red', hat: '__proto__' },
-    admin: true,
+    admin: true, sq: ['UKR', 'UKR', 'unknown', 9, 'POL', 'DEU'],
   });
   const custom = coop.sanitizeRosterEntry({
     pid: 4, nick: 'Макс', skin: 'custom', hero: {
@@ -152,8 +152,10 @@ check(r2.malicious && r2.malicious.skin === 'classic' && r2.malicious.tracer ===
   && r2.malicious.dance === 'shuffle' && r2.malicious.pet === null && r2.malicious.hero === null,
   'недовірені prototype-ключі косметики → безпечні defaults', JSON.stringify(r2.malicious));
 check(r2.malicious.rank === 3, 'ранг ростера клампиться до 1..3', String(r2.malicious.rank));
-// hyp — оголошені гіперзаряди (PROTO 26): хост звіряє з ними посилення гаджета
-check(JSON.stringify(r2.maliciousKeys) === JSON.stringify(['dance', 'hero', 'hyp', 'nick', 'pet', 'pid', 'rank', 'ready', 'role', 'skin', 'tracer']),
+// hyp — гіперзаряди (PROTO 26), sq — склад загону (PROTO 27).
+check(JSON.stringify(r2.malicious.sq) === JSON.stringify(['UKR', 'POL']),
+  'у загоні максимум два різні відомі учасники', JSON.stringify(r2.malicious.sq));
+check(JSON.stringify(r2.maliciousKeys) === JSON.stringify(['dance', 'hero', 'hyp', 'nick', 'pet', 'pid', 'rank', 'ready', 'role', 'skin', 'sq', 'tracer']),
   'ростер відкидає невідомі поля', JSON.stringify(r2.maliciousKeys));
 check(r2.custom && r2.custom.hero.shirt === 0x234567 && r2.custom.hero.pants === 0xffffff
   && r2.custom.hero.shoes === 0x303642 && r2.custom.hero.hat === 'cap' && r2.custom.hero.face === 'cool',

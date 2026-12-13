@@ -1,0 +1,115 @@
+{
+  "metric": "Navigation to first observed UKR level frame in milliseconds. Fresh Chrome profile per run. Local files, no service worker, versions alternate.",
+  "browser": "Chrome 159.0.8154.58",
+  "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple M3, Unspecified Version)",
+  "results": {
+    "mobile": {
+      "800": {
+        "samples": [
+          618.2,
+          591.1,
+          607.2,
+          877.1,
+          750.6,
+          736.1,
+          786,
+          796.2,
+          809.5
+        ],
+        "median": 750.6,
+        "viewport": {
+          "width": 844,
+          "height": 390
+        }
+      },
+      "810": {
+        "samples": [
+          714.7,
+          767.2,
+          621.5,
+          1008,
+          1035.1,
+          882.1,
+          1101.2,
+          872.3,
+          933.7
+        ],
+        "median": 882.1,
+        "viewport": {
+          "width": 844,
+          "height": 390
+        }
+      }
+    },
+    "desktop": {
+      "800": {
+        "samples": [
+          651.2,
+          710.9,
+          644.4,
+          811,
+          1098.8,
+          811.3,
+          845.8,
+          871.3,
+          910.4
+        ],
+        "median": 811.3,
+        "viewport": {
+          "width": 1440,
+          "height": 900
+        }
+      },
+      "810": {
+        "samples": [
+          709.7,
+          749.6,
+          671.5,
+          1003.6,
+          890.1,
+          870.2,
+          982.2,
+          866.9,
+          866.4
+        ],
+        "median": 866.9,
+        "viewport": {
+          "width": 1440,
+          "height": 900
+        }
+      }
+    }
+  },
+  "separatePreloadTrial": {
+    "v800": {
+      "mobile": [
+        644.8,
+        674.8,
+        643.3,
+        685.2,
+        656.1
+      ],
+      "median": 656.1
+    },
+    "v810": {
+      "mobile": [
+        631.3,
+        664,
+        647.2,
+        676.1,
+        737.6
+      ],
+      "median": 664
+    },
+    "v810-modulepreload": {
+      "mobile": [
+        751.4,
+        750.3,
+        659.6,
+        700.2,
+        858.6
+      ],
+      "median": 750.3
+    }
+  }
+}

@@ -1,5 +1,8 @@
-// Процедурні мультяшні персонажі (стиль Fortnite-lite) + анімації
+// Процедурні персонажі та анімації «Порятунку світу»
 import * as THREE from 'three';
+import { castTemplate } from './cast.js';
+import { applyBends } from './castMotion.js';
+import { workColors, workwear } from './story/workwear.js';
 import { t } from './i18n.js';
 import { toonMat, cachedGeo, capsule, sphere, box, cone, cylinder, bakeGroupMeshes, bakeGroupGeometry, getBakedMat } from './renderkit.js';
 import { lerp } from './utils.js';
@@ -7,12 +10,20 @@ export { toonMat, bakeGroupMeshes } from './renderkit.js';
 
 const PART_NAMES = ['legL', 'legR', 'armL', 'armR', 'torso', 'head'];
 
-// Запікає всі анімовані частини ріга (7 draw calls на персонажа)
+// Для близьких планів м'які переходи на тканині та відблиски вздовж краю.
+// Колір запечено у вершинах. Усі частини ділять один матеріал без додаткових текстур.
+const rescueMat = new THREE.MeshStandardMaterial({
+  vertexColors: true, roughness: 0.72, metalness: 0, dithering: true,
+});
+rescueMat.userData.shared = true;
+
+// Запікає кожну рухому частину ріга окремо, додатки на корпусі утворюють сьомий меш.
 export function bakeRig(rig, castAll = false) {
-  const outline = 0.028 / Math.max(0.7, rig.spec ? rig.spec.scale : 1); // у світі ~3см
+  const outline = (rig.spec?.outfit ? 0.014 : 0.028) / Math.max(0.7, rig.spec?.scale || 1);
   for (const key of PART_NAMES) {
     const shadow = castAll || key === 'torso' || key === 'head';
-    bakeGroupMeshes(rig.parts[key], { castShadow: shadow, outline });
+    const mesh = bakeGroupMeshes(rig.parts[key], { castShadow: shadow, outline });
+    if (mesh && rig.spec?.outfit) mesh.material = rescueMat;
   }
   // прямі меші на тілі (плечі боса, кулі сніговика тощо)
   const direct = rig.body.children.filter((c) => c.isMesh);
@@ -54,13 +65,45 @@ function groupToBone(grp) {
   return bone;
 }
 
+// Для дальнього плану залишаємо ті самі деталі силуету й прив’язки,
+// але рідшу сітку. Кеш живе рівно стільки, скільки й вихідний примітив.
+// Обидві сітки готуються лише для шаблону, ніколи в момент зміни LOD.
+const lowShapes = new WeakMap();
+function distantShape({ geometry: g }) {
+  if (lowShapes.has(g)) return lowShapes.get(g);
+  const p = g.parameters;
+  let shape = g;
+  switch (g.type) {
+    case 'SphereGeometry':
+      shape = new THREE.SphereGeometry(p.radius, p.radius >= .2 ? 8 : 5, p.radius >= .2 ? 5 : 3);
+      break;
+    case 'CapsuleGeometry':
+      shape = new THREE.CapsuleGeometry(p.radius, p.length, 1, 6);
+      break;
+    case 'CylinderGeometry':
+      shape = new THREE.CylinderGeometry(p.radiusTop, p.radiusBottom, p.height, Math.min(7, p.radialSegments));
+      break;
+    case 'ConeGeometry':
+      shape = new THREE.ConeGeometry(p.radius, p.height, Math.min(6, p.radialSegments));
+      break;
+    case 'TorusGeometry':
+      shape = new THREE.TorusGeometry(p.radius, p.tube, 4, 8, p.arc);
+      break;
+    case 'TubeGeometry':
+      shape = new THREE.TubeGeometry(p.path, 4, p.radius, 3, p.closed);
+      break;
+  }
+  lowShapes.set(g, shape);
+  return shape;
+}
+
 // Запікає весь риг у ОДИН SkinnedMesh (1 main + 1 shadow call на зомбі).
 // Скелет: body(root) + 6 кісток-частин, які І Є вузлами rig.body/rig.parts[key].
 // Rigid-bind: кожна вершина частини повністю належить своїй кістці (weight=[1,0,0,0]).
 // Геометрія печеться у ПРОСТОРІ group (root-local, bind-поза), boneInverses з тієї ж пози —
 // статичний зомбі ідентичний до-скінінговому, анімований рухає частинами так само.
-function bakeRigSkinned(rig) {
-  const outline = 0.028 / Math.max(0.7, rig.spec ? rig.spec.scale : 1);
+function bakeRigSkinned(rig, distant = false) {
+  const outline = rig.spec.outfit === 'village' ? 0 : (rig.spec.outfit ? 0.014 : 0.028) / Math.max(0.7, rig.spec.scale);
   const group = rig.group;
   const body = rig.body;
 
@@ -84,10 +127,10 @@ function bakeRigSkinned(rig) {
 
   // 3) зібрати геометрію: кожну частину печемо у part-local, підіймаємо у group-простір
   //    матрицею (body.matrix · part.matrix), нормалі — normalMatrix. skinIndex = кістка частини.
-  const chunks = [];
+  const chunks = [], lowChunks = [];
   const bindMat = new THREE.Matrix4();
   const normMat = new THREE.Matrix3();
-  const pushBaked = (baked, mat4, boneIdx) => {
+  const pushBaked = (dst, baked, mat4, boneIdx) => {
     if (!baked) return;
     const pos = baked.position; // Float32Array (mutable, свіжий з bakeGroupGeometry)
     const nor = baked.normal;
@@ -100,7 +143,11 @@ function bakeRigSkinned(rig) {
       nn.set(nor[i * 3], nor[i * 3 + 1], nor[i * 3 + 2]).applyMatrix3(normMat).normalize();
       nor[i * 3] = nn.x; nor[i * 3 + 1] = nn.y; nor[i * 3 + 2] = nn.z;
     }
-    chunks.push({ baked, boneIdx });
+    dst.push({ baked, boneIdx });
+  };
+  const bake = (part, matrix, idx) => {
+    pushBaked(chunks, bakeGroupGeometry(part, { outline }), matrix, idx);
+    if (distant) pushBaked(lowChunks, bakeGroupGeometry(part, { geometryFor: distantShape }), matrix, idx);
   };
   const stripMeshes = (o) => {
     const kill = [];
@@ -109,9 +156,8 @@ function bakeRigSkinned(rig) {
   };
   for (const key of PART_NAMES) {
     const part = rig.parts[key];
-    const baked = bakeGroupGeometry(part, { outline });
     bindMat.multiplyMatrices(newBody.matrix, part.matrix);
-    pushBaked(baked, bindMat, boneIndex[key]);
+    bake(part, bindMat, boneIndex[key]);
     stripMeshes(part); // прибрати вихідні меші — тепер вони у SkinnedMesh
   }
   // прямі меші на тілі (extras) — приписати до кістки body
@@ -122,45 +168,23 @@ function bakeRigSkinned(rig) {
     for (const m of direct) g.add(m);
     newBody.add(g);
     g.updateMatrix();
-    const baked = bakeGroupGeometry(g, { outline });
+    bake(g, newBody.matrix, boneIndex.body);
     newBody.remove(g);
-    // g.matrix — identity (position 0); у group-простір лише body.matrix
-    pushBaked(baked, newBody.matrix, boneIndex.body);
   }
 
-  // 4) конкатенувати у плоскі буфери + skin атрибути
-  let total = 0;
-  for (const c of chunks) total += c.baked.count;
-  const position = new Float32Array(total * 3);
-  const normal = new Float32Array(total * 3);
-  const color = new Float32Array(total * 3);
-  const skinIndex = new Uint16Array(total * 4);
-  const skinWeight = new Float32Array(total * 4);
-  let off = 0;
-  for (const c of chunks) {
-    const n = c.baked.count;
-    position.set(c.baked.position, off * 3);
-    normal.set(c.baked.normal, off * 3);
-    color.set(c.baked.color, off * 3);
-    for (let i = 0; i < n; i++) {
-      skinIndex[(off + i) * 4] = c.boneIdx; // [bone,0,0,0]
-      skinWeight[(off + i) * 4] = 1;         // [1,0,0,0]
-    }
-    off += n;
+  const geo = joinSkin(chunks);
+  if (distant) {
+    // Крупний і середній план використовують вихідну сітку з контуром.
+    const low = joinSkin(lowChunks);
+    low.userData.shared = true;
+    rig.lods = [geo, geo, low];
   }
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(position, 3));
-  geo.setAttribute('normal', new THREE.BufferAttribute(normal, 3));
-  geo.setAttribute('color', new THREE.BufferAttribute(color, 3));
-  geo.setAttribute('skinIndex', new THREE.BufferAttribute(skinIndex, 4));
-  geo.setAttribute('skinWeight', new THREE.BufferAttribute(skinWeight, 4));
-  geo.computeBoundingSphere();
-  geo.boundingSphere.radius *= 1.5; // die-fall труп не зникає на краю фрустуму
 
   // 5) SkinnedMesh — дитина group (сиблінг body), тінь повносилуетна
-  const skinned = new THREE.SkinnedMesh(geo, getBakedMat());
+  const skinned = new THREE.SkinnedMesh(geo, rig.spec.outfit ? rescueMat : getBakedMat());
   skinned.name = 'skin';
+  // Межа всього руху. Three інакше скінить усі вершини кожного нового клона на CPU.
+  skinned.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, .6, 0), 2.65);
   skinned.castShadow = true;
   skinned.receiveShadow = false;
   group.add(skinned);
@@ -172,6 +196,43 @@ function bakeRigSkinned(rig) {
   rig.skinned = skinned;
   rig.skeleton = skeleton;
   return rig;
+}
+
+function joinSkin(chunks) {
+  // Плоскі буфери та атрибути для скінінгу.
+  let total = 0;
+  for (const c of chunks) total += c.baked.count;
+  const position = new Float32Array(total * 3);
+  const normal = new Float32Array(total * 3);
+  const color = new Float32Array(total * 3);
+  const Index = total >= 65535 ? Uint32Array : Uint16Array;
+  const index = new Index(chunks.reduce((n, c) => n + c.baked.index.length, 0));
+  let cursor = 0;
+  // Усі сім кісток і жорстка вага 0 або 1 точно вміщаються в байт.
+  const skinIndex = new Uint8Array(total * 4);
+  const skinWeight = new Uint8Array(total * 4);
+  let off = 0;
+  for (const c of chunks) {
+    const n = c.baked.count;
+    for (const i of c.baked.index) index[cursor++] = off + i;
+    position.set(c.baked.position, off * 3);
+    normal.set(c.baked.normal, off * 3);
+    color.set(c.baked.color, off * 3);
+    for (let i = 0; i < n; i++) {
+      skinIndex[(off + i) * 4] = c.boneIdx; // [bone,0,0,0]
+      skinWeight[(off + i) * 4] = 255;         // [1,0,0,0]
+    }
+    off += n;
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(position, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(normal, 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(color, 3));
+  geo.setAttribute('skinIndex', new THREE.BufferAttribute(skinIndex, 4));
+  geo.setAttribute('skinWeight', new THREE.BufferAttribute(skinWeight, 4, true));
+  geo.setIndex(new THREE.BufferAttribute(index, 1));
+  return geo;
 }
 
 // Звільняє per-клон Skeleton (і його boneTexture — DataTexture з bind-матрицями кісток,
@@ -205,8 +266,13 @@ export function cloneRig(tpl) {
     const cloneByName = {};
     group.traverse((o) => { if (o.isBone) cloneByName[o.name] = o; });
     const clonedBones = tpl.skeleton.bones.map((b) => cloneByName[b.name]);
-    cloned.updateMatrixWorld(true);
-    cloned.bind(new THREE.Skeleton(clonedBones, tpl.skeleton.boneInverses), cloned.matrixWorld);
+    // У живого актора matrixWorld вже містить переміщення в рівні.
+    // Скін прив'язаний до початкової пози шаблона, інакше зсув подвоюється.
+    cloned.bind(new THREE.Skeleton(clonedBones, tpl.skeleton.boneInverses), tpl.skinned.bindMatrix);
+    if (tpl.lods) {
+      rig.lods = tpl.lods;
+      rig.cast = tpl.cast;
+    }
     rig.skinned = cloned;
     rig.skeleton = cloned.skeleton;
   }
@@ -244,6 +310,9 @@ function makeHumanoid(spec) {
     const g = new THREE.Group();
     g.name = side < 0 ? 'legL' : 'legR';
     g.position.set(0.14 * side, 0.92, 0);
+    body.add(g);
+    parts[g.name] = g;
+    if (s.outfit) continue;
     const leg = capsule(0.105, 0.5, pantsM);
     leg.position.y = -0.42;
     leg.castShadow = castAll;
@@ -253,15 +322,13 @@ function makeHumanoid(spec) {
     const sole = box(0.19, 0.045, 0.33, toonMat(0x2a2622));
     sole.position.set(0, -0.92, -0.05);
     g.add(leg, foot, sole);
-    body.add(g);
-    parts[side < 0 ? 'legL' : 'legR'] = g;
   }
 
   // Тулуб
   const torsoG = new THREE.Group();
   torsoG.name = 'torso';
   torsoG.position.y = 0.95;
-  const torso = capsule(0.25, 0.42, shirtM);
+  const torso = s.outfit ? capsule(0.25, 0.42, shirtM, 3, 10) : capsule(0.25, 0.42, shirtM);
   torso.position.y = 0.36;
   torso.scale.set(s.belly, 1, s.belly * 0.92);
   torso.castShadow = true;
@@ -282,6 +349,10 @@ function makeHumanoid(spec) {
     const g = new THREE.Group();
     g.name = side < 0 ? 'armL' : 'armR';
     g.position.set(shoulderX * side, shoulderY, 0);
+    body.add(g);
+    parts[g.name] = g;
+    g.rotation.x = s.armsForward;
+    if (s.outfit) continue;
     const arm = capsule(0.085, 0.46, s.sleeves === 'skin' ? skinM : shirtM);
     arm.position.y = -0.3;
     arm.castShadow = castAll;
@@ -290,9 +361,6 @@ function makeHumanoid(spec) {
     const hand = sphere(0.105, skinM, 12, 9);
     hand.position.y = -0.6;
     g.add(arm, cuff, hand);
-    g.rotation.x = s.armsForward;
-    body.add(g);
-    parts[side < 0 ? 'armL' : 'armR'] = g;
   }
 
   // Голова (з шиєю)
@@ -302,7 +370,7 @@ function makeHumanoid(spec) {
   const neck = cylinder(0.09, 0.11, 0.14, skinM, 10);
   neck.position.y = -0.06;
   headG.add(neck);
-  const head = sphere(s.headR, skinM, 20, 16);
+  const head = s.outfit ? sphere(s.headR, skinM, 16, 12) : sphere(s.headR, skinM, 20, 16);
   head.position.y = 0.14;
   head.castShadow = true;
   headG.add(head);
@@ -313,23 +381,43 @@ function makeHumanoid(spec) {
   const pupilM = toonMat(s.pupilColor);
   for (const side of [-1, 1]) {
     const er = side < 0 ? s.eyeL : s.eyeR;
-    const eye = sphere(er, eyeWhiteM, 12, 9);
+    const eye = s.outfit ? sphere(er, eyeWhiteM, 10, 7) : sphere(er, eyeWhiteM, 12, 9);
     eye.position.set(0.105 * side, 0.2, fz);
     const pupil = sphere(er * 0.45, pupilM, 8, 6);
     pupil.position.set(0.105 * side + (s.crossEyed ? -0.018 * side : 0), 0.2, fz - er * 0.75);
     const glint = sphere(er * 0.16, eyeWhiteM, 6, 5);
     glint.position.set(0.105 * side + er * 0.16, 0.2 + er * 0.2, fz - er * 0.95);
-    headG.add(eye, pupil, glint);
+    if (s.outfit) {
+      eye.userData.outlineScale = 0.32;
+      pupil.userData.outlineScale = glint.userData.outlineScale = 0;
+      glint.position.z -= er * 0.23;
+    }
+    if (s.outfit === 'rescue') {
+      eye.position.y -= 0.01;
+      eye.scale.set(1, 1.12, 0.83);
+      eye.userData.outlineScale = 0.075;
+      headG.add(eye);
+    } else headG.add(eye, pupil, glint);
     if (s.brow !== 0) {
       const brow = box(0.11, 0.025, 0.03, toonMat(s.browColor));
       brow.position.set(0.105 * side, 0.2 + er + 0.035, fz - 0.02);
       brow.rotation.z = -s.brow * side;
+      if (s.outfit) {
+        brow.position.y -= 0.047;
+        brow.position.z -= 0.049;
+        brow.userData.outlineScale = 0.12;
+      }
       headG.add(brow);
     }
   }
   if (s.nose) {
     const nose = sphere(0.035, skinM, 8, 6);
     nose.position.set(0, 0.12, fz - 0.05);
+    if (s.outfit === 'rescue') {
+      nose.userData.outlineScale = 0.03;
+      nose.scale.set(0.84, 0.69, 0.61);
+      nose.material = toonMat(0xf29770);
+    }
     headG.add(nose);
   }
   // вуха — маленькі, для силуету; opt-in (ears:true), бо шоломи/каптури/навушники конфліктують
@@ -350,6 +438,11 @@ function makeHumanoid(spec) {
       pts.push(new THREE.Vector3(u * 0.15, 0.045 - Math.cos(u * Math.PI) * 0.045, fz - 0.018 + Math.abs(u) * 0.02));
     }
     const m = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 8, 0.014, 6), mouthM);
+    if (s.outfit === 'rescue') {
+      m.userData.outlineScale = 0;
+      m.position.y = 0.022;
+      m.position.z = -0.006;
+    }
     headG.add(m);
   } else if (s.mouth === 'crooked') {
     const m = box(0.15, 0.055, 0.025, mouthM);
@@ -444,12 +537,24 @@ export function updateRig(rig, dt) {
       const spd = Math.max(0.5, a.speed);
       a.phase += dt * spd * (2.6 / Math.sqrt(rig.spec.scale));
       const amp = a.mode === 'run' ? 0.85 : 0.55;
-      // нахил уперед на бігу — динаміка!
-      bodyRotX = b.bodyRotX + (a.mode === 'run' ? 0.14 : 0.05);
+      // Мінус X нахиляє корпус до -Z. Бігун уже низько нахилений у базовій позі.
+      bodyRotX = Math.min(b.bodyRotX, a.mode === 'run' ? -0.14 : -0.05);
+      headRotX = -bodyRotX * 0.55;
       const sw = Math.sin(a.phase);
       legL = sw * amp;
       legR = -sw * amp;
-      if (b.armL > 0.5) { // руки-вперед (зомбі)
+      if (rig.ztype === 'runner') {
+        // Бігун працює руками навхрест із кроком, до швидкої ноги тягнеться протилежна рука.
+        armL = b.armL - sw * amp * 0.92;
+        armR = b.armR + sw * amp * 0.92;
+        headRotX = 0.21;
+      } else if (rig.ztype === 'tank') {
+        // Важкий короткий крок, із запізненням плечей.
+        legL *= 0.76;
+        legR *= 0.76;
+        armL -= Math.sin(a.phase - 0.4) * 0.26;
+        armR += Math.sin(a.phase - 0.4) * 0.26;
+      } else if (b.armL > 0.5) { // руки-вперед (зомбі)
         armL = b.armL + Math.sin(a.phase) * 0.15;
         armR = b.armR + Math.sin(a.phase + 2.5) * 0.15;
       } else {
@@ -457,8 +562,16 @@ export function updateRig(rig, dt) {
         armR = sw * amp * 0.7;
       }
       bodyY = Math.abs(Math.cos(a.phase)) * 0.05 * amp;
-      bodyRotZ = Math.sin(a.phase) * (rig.spec.belly > 1.2 ? 0.09 : 0.03);
-      headRotZ = Math.sin(a.phase) * 0.04;
+      bodyRotZ = sw * (rig.spec.belly > 1.2 ? 0.09 : 0.03);
+      headRotZ = sw * 0.04;
+      if (rig.ztype === 'walker') {
+        // Волоцюга кульгає на праву ногу та тягнеться лівою рукою.
+        legR *= 0.76;
+        armL += 0.14;
+        armR -= 0.16;
+        headRotZ += 0.115;
+        bodyRotZ += Math.sin(a.phase + 0.4) * 0.047;
+      }
       // squash-and-stretch: присідає на кроці, витягується у стрибку
       squash = 1 + Math.cos(a.phase * 2) * 0.03 * amp;
       break;
@@ -612,7 +725,7 @@ export function updateRig(rig, dt) {
         legL = sw * amp;
         legR = -sw * amp;
         bodyY = Math.abs(Math.cos(a.phase)) * 0.045 * amp;
-        bodyRotX = b.bodyRotX + (a.speed > 6 ? 0.1 : 0.04);
+        bodyRotX = b.bodyRotX - (a.speed > 6 ? 0.1 : 0.04);
       } else {
         a.phase += dt * 1.6;
         bodyY = Math.sin(a.phase * 2) * 0.008;
@@ -690,6 +803,19 @@ export function updateRig(rig, dt) {
   // squash-and-stretch: об'єм зберігається (ширшає, коли присідає); extSquash — зовнішній імпульс (приземлення)
   const sq = squash * (a.extSquash || 1);
   rig.body.scale.set(1 + (1 - sq) * 0.5, sq, 1 + (1 - sq) * 0.5);
+  if (rig.cast) applyBends(rig);
+  if (rig.spec.outfit === 'village' && (a.mode === 'run' || a.mode === 'walk')) {
+    // Короткий крок під час евакуації. Опорна нога майже вертикальна,
+    // через що корпус не підстрибує на пів висоти сходинки.
+    const swing = Math.sin(a.phase) * .42;
+    const free = Math.cos(a.phase);
+    p.legL.rotation.x = swing - bodyRotX - Math.max(0, free) * .36;
+    p.legR.rotation.x = -swing - bodyRotX - Math.max(0, -free) * .36;
+    const support = free > 0 ? -swing : swing;
+    const edge = support < 0 ? -.215 : .115;
+    rig.body.position.y = (.9425 * Math.cos(support) + edge * Math.sin(support)
+      - .92 * Math.cos(bodyRotX)) * sq;
+  }
 }
 
 // ============================================================
@@ -701,17 +827,25 @@ const ZOMBIE_PANTS = [0x4a4458, 0x504a40, 0x3e4a55];
 
 // Шаблони зомбі: 3 варіанти на тип, запечені один раз — нові зомбі клонуються
 const zombieTemplates = new Map();
-export function makeZombie(type, rng, variant = '') {
+export function makeZombie(type, rng, variant = '', regional = null) {
+  const template = !variant && (regional?.ztype === type ? regional : castTemplate(type));
+  if (template) {
+    rng.int(0, 2); // та сама початкова вибірка окремого генератора зовнішності
+    const rig = cloneRig(template);
+    updateRig(rig, 0);
+    return rig;
+  }
   const templateKey = variant ? `${type}:${variant}` : type;
   if (!zombieTemplates.has(templateKey)) zombieTemplates.set(templateKey, [null, null, null]);
   const arr = zombieTemplates.get(templateKey);
   const idx = rng.int(0, 2);
   if (!arr[idx]) {
     const rig = buildZombie(type, rng, variant);
-    // сніговик має фіктивні кістки/torso і власний апдейтер — лишається на bakeRig
-    if (rig.kind === 'snowman') bakeRig(rig);
-    else bakeRigSkinned(rig);
+    // У сніговика torso і ноги порожні, решта кісток працює з його анімацією танення.
+    bakeRigSkinned(rig, true);
     if (rig._postBake) rig._postBake(rig);
+    // Клони ділять геометрію шаблону між місіями, скелет має кожен свій.
+    rig.group.traverse((o) => { if (o.geometry) o.geometry.userData.shared = true; });
     arr[idx] = rig;
   }
   return cloneRig(arr[idx]);
@@ -1054,6 +1188,120 @@ export function makeIconSprite(emoji) {
   return spr;
 }
 
+// Силуети орди. Усі деталі стають частиною тих самих семи кісток.
+// Колір і зачіска різняться між шаблонами, форма читається і здалеку.
+function dressHorde(rig, type, rng) {
+  const { torso, head } = rig.parts;
+  const heavy = type === 'tank', fast = type === 'runner';
+  const ink = toonMat(0x182039), denim = toonMat(rig.spec.pants);
+  const skin = toonMat(rig.spec.skin), cloth = toonMat(rig.spec.shirt);
+  const trim = toonMat(heavy ? 0xffc23a : fast ? 0xffedc6 : 0x46efce);
+  const hair = toonMat(heavy ? 0x242035 : fast ? 0xe14435 : 0x123c43);
+  function put(group, mesh, x, y, z, edge = 0.52) {
+    mesh.position.set(x, y, z);
+    mesh.userData.outlineScale = edge;
+    group.add(mesh);
+    return mesh;
+  }
+  function oval(parent, mat, x, y, z, w, h, d, edge) {
+    const m = put(parent, sphere(1, mat, 9, 6), x, y, z, edge);
+    m.scale.set(w, h, d);
+    return m;
+  }
+  const band = (parent, mat, y, w, h, d, z = 0) => {
+    const m = put(parent, cylinder(1, 1, h, mat, 12), 0, y, z, 0.32);
+    m.scale.set(w, 1, d);
+    return m;
+  };
+
+  // Пояс перекриває стики стегон і не пливе за кроком.
+  const waist = heavy ? 0.37 : fast ? 0.218 : 0.27;
+  band(torso, denim, -0.062, waist, 0.2, waist * 0.78);
+  band(torso, ink, 0.024, waist * 1.04, 0.08, waist * 0.84);
+  put(torso, box(0.098, 0.06, 0.034, trim), 0, 0.025, -waist * 0.84, 0.15);
+  for (const side of [-1, 1]) {
+    const arm = side < 0 ? rig.parts.armL : rig.parts.armR;
+    const leg = side < 0 ? rig.parts.legL : rig.parts.legR;
+    if (heavy) leg.position.x *= 1.42;
+    // Гомілки й черевики мають різну ширину для трьох типів.
+    const w = heavy ? 0.154 : fast ? 0.088 : 0.113;
+    put(leg, cylinder(w * 1.08, w * 0.87, 0.74, denim, 9), 0, -0.39, 0);
+    band(leg, fast ? trim : ink, -0.69, w * 1.06, 0.096, w * 1.06);
+    oval(leg, fast ? cloth : ink, 0, -0.81, -0.055, w * 1.18, 0.116, w + 0.09);
+    put(leg, box(w * 2.12, 0.05, w * 2 + 0.14, fast ? trim : toonMat(0x34344f)), 0, -0.891, -0.053);
+    if (!fast) put(leg, box(w * 1.42, 0.12, 0.058, heavy ? ink : cloth), 0, -0.4, -w, 0.26).rotation.z = side * 0.14;
+
+    // Плечі з'єднують руки з курткою навіть у крайньому замаху.
+    const r = heavy ? 0.143 : fast ? 0.076 : 0.09;
+    arm.position.x -= 0.038 * side;
+    put(arm, cylinder(r, r * 1.08, 0.47, skin, 9), 0, -0.313, 0);
+    oval(arm, cloth, 0, -0.047, 0, r * 1.49, 0.185, r * 1.46, 0.8);
+    band(arm, trim, -0.16, r * 1.36, 0.047, r * 1.36);
+    band(arm, heavy ? ink : cloth, -0.485, r * 1.16, heavy ? 0.145 : 0.07, r * 1.16);
+    if (heavy) band(arm, trim, -0.481, r * 1.19, 0.045, r * 1.19);
+    oval(arm, skin, 0, -0.61, 0, r * 1.21, r * 1.23, r);
+    oval(arm, skin, -side * r, -0.592, -r * 0.47, r * 0.53, r * 0.72, r * 0.54, 0.28);
+    // Вуха й западинки на скронях.
+    const hr = rig.spec.headR;
+    oval(head, skin, side * (hr - 0.008), 0.13, 0.012, 0.062, 0.078, 0.044);
+    oval(head, toonMat(0x318366), side * (hr + 0.016), 0.128, -0.02, 0.021, 0.037, 0.014, 0);
+  }
+
+  if (heavy) {
+    // Широкий жилет, підтяжки й ламана лінія нижньої щелепи.
+    oval(torso, cloth, 0, 0.395, -0.055, 0.464, 0.408, 0.408);
+    band(torso, trim, 0.266, 0.47, 0.066, 0.406, -0.055);
+    for (const side of [-1, 1]) {
+      const strap = put(torso, box(0.095, 0.45, 0.06, ink), side * 0.22, 0.503, -0.377);
+      strap.rotation.x = 0.36;
+      strap.rotation.z = -side * 0.18;
+      put(torso, box(0.116, 0.066, 0.047, trim), side * 0.21, 0.444, -0.435, 0.1);
+    }
+    oval(head, skin, 0, 0.011, -0.094, 0.235, 0.124, 0.176);
+    band(head, hair, 0.352, 0.211, 0.14, 0.194, 0.026);
+  } else if (fast) {
+    // Номер на майці й пов'язка з двома хвостами за потилицею.
+    band(head, cloth, 0.286, 0.254, 0.086, 0.254);
+    band(head, trim, 0.294, 0.257, 0.022, 0.257);
+    for (const side of [-1, 1]) {
+      const tail = put(head, box(0.068, 0.028, 0.32, cloth), side * 0.06, 0.29, 0.35);
+      tail.rotation.set(side * 0.21, side * 0.33, 0);
+    }
+    for (let i = -2; i <= 2; i++) {
+      const spike = put(head, cone(0.093, 0.29 - Math.abs(i) * 0.042, hair, 6), 0, 0.417 - i * i * 0.018, i * 0.091);
+      spike.rotation.x = 0.56 + i * 0.22;
+    }
+    put(torso, box(0.16, 0.045, 0.034, trim), 0, 0.494, -0.184, 0.12);
+    put(torso, box(0.048, 0.19, 0.036, trim), -0.015, 0.392, -0.19, 0.12).rotation.z = 0.41;
+  } else {
+    // Волоцюга в розстебнутій куртці з високим коміром.
+    band(torso, trim, 0.666, 0.257, 0.11, 0.235);
+    put(torso, box(0.133, 0.489, 0.035, ink), 0, 0.364, -0.233);
+    for (const side of [-1, 1]) {
+      const lapel = put(torso, box(0.087, 0.238, 0.047, trim), side * 0.092, 0.557, -0.238, 0.24);
+      lapel.rotation.z = -side * 0.38;
+    }
+    put(torso, box(0.13, 0.109, 0.042, ink), 0.152, 0.287, -0.195).rotation.y = -0.54;
+    const dir = rng.chance(0.5) ? 1 : -1;
+    oval(head, hair, 0, 0.319, 0.052, 0.262, 0.143, 0.242);
+    for (let i = 0; i < 4; i++) {
+      const tuft = put(head, cone(0.101, 0.262, hair, 6), dir * (0.177 - i * 0.103), 0.38 + i * 0.015, -0.122 + i * 0.061);
+      tuft.rotation.set(0.17, 0, dir * (0.89 - i * 0.104));
+    }
+  }
+
+  // Відкритий рот із нерівними зубами, без накладених контурів на дрібних деталях.
+  const front = heavy ? -0.27 : -0.246;
+  const mouth = oval(head, toonMat(0x421937), 0, 0.024, front, heavy ? 0.153 : 0.109, fast ? 0.079 : 0.052, 0.036, 0.2);
+  mouth.rotation.z = heavy ? 0 : -0.18;
+  for (const side of [-1, 1]) {
+    const tooth = put(head, box(0.041, 0.045, 0.024, toonMat(0xffefbf)), side * 0.053,
+      heavy ? -0.001 : 0.055 - side * 0.009, front - 0.033, 0.08);
+    tooth.rotation.z = side * 0.12;
+  }
+  if (fast) oval(head, toonMat(0xff687c), 0.012, -0.023, front - 0.029, 0.048, 0.045, 0.016, 0.15);
+}
+
 function buildZombie(type, rng, variant = '') {
   if (type === 'snowman') return buildSnowman(rng);
   if (type === 'mummy') {
@@ -1128,11 +1376,19 @@ function buildZombie(type, rng, variant = '') {
     }
   };
   let rig;
-  if (type === 'runner') {
-    rig = makeHumanoid(Object.assign(common, {
-      scale: 0.92, belly: 0.78, armsForward: 0.6, lean: -0.3,
-      tongue: true, mouth: 'open',
-    }));
+  if (type === 'runner' || type === 'walker' || type === 'tank') {
+    const look = type === 'runner'
+      ? { scale: 0.92, belly: 0.78, armsForward: 0.6, lean: -0.26, shirt: 0xda2b41, skin: 0x96cf51 }
+      : type === 'tank'
+        ? { scale: 1.35, belly: 1.65, armsForward: 0.9, headR: 0.26, shirt: 0xd8611c, skin: 0x50b287 }
+        : { scale: 1, belly: 1.05, armsForward: 1.35, shirt: rng.pick([0x7647b4, 0x5943a4, 0x435cc2]) };
+    rig = makeHumanoid({
+      ...common, ...look, outfit: type, pants: 0x354061, brow: -0.29, browColor: 0x142336,
+      eyeL: 0.083, eyeR: 0.067, mouth: 'custom', pupilColor: 0x172039,
+    });
+    rig.ztype = type;
+    dressHorde(rig, type, rng);
+    return rig;
   } else if (type === 'headphones') {
     rig = makeHumanoid(Object.assign(common, {
       scale: 1.02, belly: 0.95, armsForward: 0.7, shirt: 0x5a7fb0,
@@ -1176,14 +1432,11 @@ function buildZombie(type, rng, variant = '') {
     tank.position.set(0, 0.4, 0.3);
     rig.parts.head.add(helmet, visor);
     rig.parts.torso.add(tank);
-  } else if (type === 'tank' || type === 'stone') {
-    const stone = type === 'stone';
+  } else if (type === 'stone') {
     rig = makeHumanoid(Object.assign(common, {
       scale: 1.35, belly: 1.65, armsForward: 0.9, headR: 0.22,
-      ...(stone ? {
-        skin: 0x777b80, bellySkin: true, shirt: 0x5f646a, pants: 0x4c5055, shoes: 0x3d4145,
-        eyeWhite: 0xffb347, pupilColor: 0x5a2d00, hair: false,
-      } : {}),
+      skin: 0x777b80, shirt: 0x5f646a, pants: 0x4c5055, shoes: 0x3d4145,
+      eyeWhite: 0xffb347, pupilColor: 0x5a2d00, hair: false,
       bellySkin: true, eyeL: 0.055, eyeR: 0.075,
     }));
   } else if (type === 'shield') {
@@ -1904,9 +2157,15 @@ const BOSS_SPECS = {
   },
 };
 
-export function makeBoss(style = 'king') {
+export function makeBoss(style = 'king', localActor = null) {
   if (style === true) style = 'frost'; // сумісність зі старим прапорцем frost
   if (!BOSS_SPECS[style]) style = 'king';
+  const template = localActor || (style === 'king' && castTemplate('king'));
+  if (template) {
+    const boss = cloneRig(template);
+    updateRig(boss, 0);
+    return boss;
+  }
   const colors = BOSS_SPECS[style];
   const rig = makeHumanoid(Object.assign({
     scale: 2.7, belly: 1.7, armsForward: 0.9, headR: 0.24,
@@ -2507,54 +2766,86 @@ export function makeBoss(style = 'king') {
 // ============================================================
 // Спорядження героя (видиме у виді 3-ї особи)
 // ============================================================
+function gearMesh(parent, ...parts) {
+  const group = new THREE.Group();
+  group.add(...parts);
+  const mesh = bakeGroupMeshes(group, { castShadow: true, outline: 0.012 });
+  parent.add(mesh);
+  return mesh;
+}
+
 export function attachHeroGear(rig, kind) {
   if (kind === 'spacesuit') {
-    const white = toonMat(0xe9edf2, 0xaeb7c0, 0.12);
-    const pack = box(0.46, 0.58, 0.24, toonMat(0x536171));
-    pack.position.set(0, 0.35, 0.28);
-    const chest = box(0.48, 0.55, 0.08, white);
-    chest.position.set(0, 0.36, -0.25);
-    const helmet = sphere(0.31, white, 16, 12);
-    helmet.position.y = 0.2;
-    const visor = sphere(0.255, toonMat(0x77c8ef, 0x2787b5, 0.55), 14, 10);
-    visor.position.set(0, 0.18, -0.13); visor.scale.set(0.9, 0.72, 0.65);
-    rig.parts.torso.add(chest, pack);
-    rig.parts.head.add(helmet, visor);
-    return [chest, pack, helmet, visor];
+    // Закритий шолом замінює голову разом із будь-яким капелюхом та окулярами.
+    for (const child of rig.parts.head.children) child.visible = false;
+    if (rig.cast === 'hero') {
+      // У GLB кепка й рюкзак — частини єдиної сітки. Приховуємо їх лише
+      // на скелеті цього клона, шолом рухаємо незалежною точкою кріплення.
+      const head = rig.parts.head;
+      head.scale.setScalar(0.001);
+      rig.skeleton.getBoneByName('pack').scale.setScalar(0.001);
+      rig.parts.head = new THREE.Group();
+      rig.parts.head.position.copy(head.position);
+      head.parent.add(rig.parts.head);
+    }
+    rig.hasSpacesuit = true;
+    const white = toonMat(0xe9edf2), navy = toonMat(0x203654);
+    const pack = packPanel(0.45, 0.56, 0.26, navy);
+    pack.position.set(0, 0.35, 0.19);
+    const tank = packPanel(0.36, 0.45, 0.065, white);
+    tank.position.set(0, 0.35, 0.442);
+    const band = box(0.4, 0.09, 0.075, toonMat(0xff8c42));
+    band.position.set(0, 0.34, 0.48);
+    const chest = packPanel(0.47, 0.52, 0.12, white);
+    chest.position.set(0, 0.36, -0.375);
+    const display = packPanel(0.29, 0.16, 0.04, navy);
+    display.position.set(0, 0.38, -0.422);
+    const meter = box(0.18, 0.05, 0.02, toonMat(0x46dcdf));
+    meter.position.set(-0.02, 0.38, -0.437);
+    const helmet = sphere(0.34, white, 16, 12);
+    helmet.position.y = 0.165;
+    const visor = sphere(0.31, navy, 16, 10);
+    visor.position.set(0, 0.17, -0.169);
+    visor.scale.set(0.96, 0.81, 0.79);
+    const glint = sphere(0.065, toonMat(0x77c8ef), 8, 6);
+    glint.position.set(0.124, 0.279, -0.36);
+    glint.scale.set(0.95, 0.57, 0.36);
+    glint.rotation.set(0.47, -0.43, -0.52);
+    return [
+      gearMesh(rig.parts.head, helmet, visor, glint),
+      gearMesh(rig.parts.torso, pack, tank, band, chest, display, meter),
+    ];
   }
   if (kind === 'vest') {
-    const vestM = toonMat(0x2e4a6e);
-    const front = box(0.42, 0.46, 0.1, vestM);
-    front.position.set(0, 0.36, -0.24);
-    const backP = box(0.42, 0.46, 0.08, vestM);
-    backP.position.set(0, 0.36, 0.22);
-    const pocketM = toonMat(0x223a55);
-    for (const px of [-0.12, 0.12]) {
-      const pocket = box(0.14, 0.14, 0.04, pocketM);
-      pocket.position.set(px, 0.28, -0.3);
-      rig.parts.torso.add(pocket);
-    }
-    const strapM = toonMat(0x1a2c40);
+    const vestM = toonMat(0x2e4a6e), strapM = toonMat(0x1a2c40);
+    const front = packPanel(0.42, 0.46, 0.1, vestM);
+    front.position.set(0, 0.36, -0.29);
+    const backP = packPanel(0.42, 0.46, 0.08, vestM);
+    backP.position.set(0, 0.36, 0.18);
+    const parts = [front, backP];
     for (const side of [-1, 1]) {
+      const pocket = box(0.14, 0.14, 0.04, strapM);
+      pocket.position.set(side * 0.11, 0.28, -0.315);
       const strap = box(0.1, 0.06, 0.5, strapM);
       strap.position.set(side * 0.16, 0.6, 0);
-      rig.parts.torso.add(strap);
+      parts.push(pocket, strap);
     }
-    rig.parts.torso.add(front, backP);
-    return [front, backP];
+    return [gearMesh(rig.parts.torso, ...parts)];
   }
   if (kind === 'helmet') {
+    if (rig.hasSpacesuit) return [];
     const helmM = toonMat(0x556b3a);
-    const helm = sphere(0.3, helmM, 14, 10);
-    helm.position.y = 0.22;
-    helm.scale.set(1.03, 0.78, 1.03);
-    const rim = cylinder(0.31, 0.33, 0.05, helmM, 14);
-    rim.position.y = 0.13;
-    const star = cylinder(0.06, 0.06, 0.02, toonMat(0xffd23f), 5);
-    star.rotation.x = Math.PI / 2;
-    star.position.set(0, 0.26, -0.27);
-    rig.parts.head.add(helm, rim, star);
-    return [helm, rim, star];
+    const helm = new THREE.Mesh(cachedGeo('hero-helmet', () =>
+      new THREE.SphereGeometry(0.34, 16, 6, 0, Math.PI * 2, 0, Math.PI / 2)), helmM);
+    helm.position.y = 0.354;
+    helm.scale.y = 0.7;
+    const rim = cylinder(0.34, 0.35, 0.087, helmM, 16);
+    rim.position.set(0, 0.345, -0.055);
+    rim.scale.z = 1.177;
+    const star = cylinder(0.053, 0.055, 0.02, toonMat(0xffd23f), 5);
+    star.rotation.x = Math.PI / 2 + 0.58;
+    star.position.set(0, 0.459, -0.31);
+    return [gearMesh(rig.parts.head, helm, rim, star)];
   }
   if (kind === 'sneakers') {
     const shoeM = toonMat(0xff8c42, 0xcc5500, 0.3);
@@ -2564,8 +2855,12 @@ export function attachHeroGear(rig, kind) {
       shoe.position.set(0, -0.83, -0.06);
       const stripe = box(0.22, 0.05, 0.1, toonMat(0xffffff));
       stripe.position.set(0, -0.8, -0.2);
-      leg.add(shoe, stripe);
-      out.push(shoe, stripe);
+      const foot = rig.cast === 'hero' && rig.skeleton.getBoneByName(leg === rig.parts.legL ? 'footL' : 'footR');
+      if (foot) {
+        shoe.position.y -= foot.position.y + foot.parent.position.y;
+        stripe.position.y -= foot.position.y + foot.parent.position.y;
+      }
+      out.push(gearMesh(foot || leg, shoe, stripe));
     }
     return out;
   }
@@ -2624,8 +2919,30 @@ export const HERO_FACES = {
 export function buildHeroHat(headG, hatId, hatColor) {
   const m = toonMat(hatColor != null ? hatColor : 0x2f80c3);
   if (hatId === 'cap') {
-    const top = sphere(0.26, m, 16, 10); top.position.y = 0.4; top.scale.set(1, 0.48, 1); headG.add(top);
-    const brim = box(0.24, 0.035, 0.12, m); brim.position.set(0, 0.38, -0.22); headG.add(brim);
+    // Купол огортає навіть голову compact. Нижня кромка лишає брови відкритими.
+    const top = new THREE.Mesh(cachedGeo('hero-cap', () => new THREE.LatheGeometry([
+      [0.17, 0.295], [0.28, 0.295], [0.284, 0.355], [0.254, 0.419],
+      [0.184, 0.479], [0.1, 0.505], [0, 0.51],
+    ].map(([r, y]) => new THREE.Vector2(r, y)), 16)), m);
+    const brim = cylinder(0.2, 0.205, 0.032, m, 16);
+    brim.position.set(0, 0.36, -0.288);
+    brim.scale.z = 0.72;
+    brim.userData.outlineScale = 0.35;
+    const trim = toonMat(0x18345a);
+    const button = cylinder(0.035, 0.045, 0.028, trim, 8);
+    button.position.y = 0.515;
+    const strap = box(0.22, 0.048, 0.04, trim);
+    strap.position.set(0, 0.342, 0.266);
+    strap.userData.outlineScale = 0.2;
+    headG.add(top, brim, button, strap);
+    // Світлий шеврон над козирком.
+    for (const side of [-1, 1]) {
+      const chevron = box(0.088, 0.033, 0.028, toonMat(0xfff4d1));
+      chevron.rotation.set(-0.48, 0, -side * 0.54);
+      chevron.position.set(side * 0.032, 0.425, -0.254);
+      chevron.userData.outlineScale = 0.12;
+      headG.add(chevron);
+    }
   } else if (hatId === 'beanie') {
     const top = sphere(0.27, m, 16, 10); top.position.y = 0.45; top.scale.set(1, 0.5, 1); headG.add(top);
     const band = cylinder(0.27, 0.27, 0.06, toonMat(0xffffff), 16); band.position.y = 0.37; headG.add(band);
@@ -2712,11 +3029,64 @@ function buildHeroAccessory(rig, id, color) {
   }
 }
 
+// Пласкі грані й зрізані кути зберігають силует рюкзака навіть здалеку.
+function packPanel(w, h, d, material) {
+  const geometry = cachedGeo(`hero-pack|${w}|${h}|${d}`, () => {
+    const x = w / 2, y = h / 2, r = 0.04;
+    const shape = new THREE.Shape([
+      [-x + r, -y], [x - r, -y], [x, -y + r], [x, y - r],
+      [x - r, y], [-x + r, y], [-x, y - r], [-x, -y + r],
+    ].map(([u, v]) => new THREE.Vector2(u, v)));
+    return new THREE.ExtrudeGeometry(shape, {
+      depth: d, bevelSize: 0.01, bevelThickness: 0.01, bevelSegments: 1,
+    });
+  });
+  const panel = new THREE.Mesh(geometry, material);
+  panel.userData.outlineScale = 0.3;
+  return panel;
+}
+
 function buildHeroBack(rig, id, color) {
   if (id === 'pack') {
-    const pack = box(0.34, 0.4, 0.16, toonMat(color != null ? color : 0x55a04b));
-    pack.position.set(0, 0.34, 0.3);
-    rig.parts.torso.add(pack);
+    const shell = toonMat(color ?? 0x55a04b);
+    const trim = toonMat(0x1b3452);
+    const light = toonMat(0xfff4d1);
+    const torso = rig.parts.torso;
+    const pack = packPanel(0.39, 0.46, 0.15, trim);
+    pack.position.set(0, 0.36, 0.174);
+    const pocket = packPanel(0.335, 0.25, 0.044, shell);
+    pocket.position.set(0, 0.281, 0.324);
+    const flap = packPanel(0.37, 0.162, 0.066, shell);
+    flap.position.set(0, 0.511, 0.324);
+    const latch = box(0.092, 0.062, 0.025, toonMat(0xffb546));
+    latch.position.set(0, 0.438, 0.396);
+    const cross = new THREE.Mesh(cachedGeo('hero-rescue-mark', () => {
+      const shape = new THREE.Shape([
+        [-1, -3], [1, -3], [1, -1], [3, -1], [3, 1], [1, 1],
+        [1, 3], [-1, 3], [-1, 1], [-3, 1], [-3, -1], [-1, -1],
+      ].map(([x, y]) => new THREE.Vector2(x * 0.032, y * 0.032)));
+      return new THREE.ExtrudeGeometry(shape, { depth: 0.018, bevelEnabled: false });
+    }), light);
+    cross.position.set(0, 0.278, 0.374);
+    cross.userData.outlineScale = 0.15;
+    latch.userData.outlineScale = 0.15;
+    torso.add(pack, pocket, flap, latch, cross);
+    // Лямки йдуть поверх плечей та огинають тулуб усіх трьох статур.
+    const beltGeo = cachedGeo('hero-pack-strap', () => new THREE.TubeGeometry(
+      new THREE.CatmullRomCurve3([
+        [0, 0.5, 0.255], [0, 0.655, 0.14], [0, 0.716, 0], [0, 0.655, -0.135],
+        [0, 0.51, -0.195], [0, 0.275, -0.195], [0, 0.18, -0.13],
+      ].map((v) => new THREE.Vector3(...v))), 10, 0.037, 6));
+    for (const side of [-1, 1]) {
+      const belt = new THREE.Mesh(beltGeo, trim);
+      belt.position.x = side * 0.15 * rig.spec.belly;
+      belt.userData.outlineScale = 0.2;
+      belt.scale.set(1.12, 1, rig.spec.belly);
+      const patch = box(0.085, 0.052, 0.036, light);
+      patch.position.set(belt.position.x, 0.493, -0.222 * rig.spec.belly);
+      patch.userData.outlineScale = 0.2;
+      torso.add(belt, patch);
+    }
   } else if (id === 'cape') {
     const cape = box(0.52, 0.82, 0.045, toonMat(color != null ? color : 0xd84f4f));
     cape.position.set(0, 0.1, 0.29);
@@ -2791,21 +3161,100 @@ export const TRACERS = {
   royal: { name: t('Королівські'), icon: '👑' },
 };
 
+// Одяг класичного рятівника. Профілі з різною шириною на колінах,
+// зап'ястях і щиколотках залишаються на старих точках згину.
+function dressRescuer({ parts: { head, torso, armL, armR, legL, legR }, spec }) {
+  const navy = toonMat(0x162740), blue = toonMat(spec.shirt), denim = toonMat(0x374b69);
+  const gold = toonMat(0xff9827), ivory = toonMat(0xfff4d1), hair = toonMat(0x58332c);
+  function put(parent, mesh, x, y, z, outline = 0.25) {
+    mesh.position.set(x, y, z);
+    mesh.userData.outlineScale = outline;
+    parent.add(mesh);
+    return mesh;
+  }
+  function oval(parent, mat, x, y, z, sx, sy, sz, edge = 0.2) {
+    const m = put(parent, sphere(1, mat, 8, 6), x, y, z, edge);
+    m.scale.set(sx, sy, sz);
+    return m;
+  }
+  function profile(parent, name, mat, points) {
+    const geo = cachedGeo('rescuer-' + name, () => new THREE.LatheGeometry(
+      points.map(([r, y]) => new THREE.Vector2(r, y)), 10));
+    return put(parent, new THREE.Mesh(geo, mat), 0, 0, 0, 0.56);
+  }
+  // Потилиця і пасма під кепкою.
+  oval(head, hair, 0, 0.178, 0.105, 0.276, 0.211, 0.202);
+  for (const side of [-1, 1]) {
+    const arm = side < 0 ? armL : armR, leg = side < 0 ? legL : legR;
+    oval(head, hair, side * 0.215, 0.236, -0.07, 0.058, 0.111, 0.078).rotation.z = side * 0.14;
+    oval(head, toonMat(spec.skin), side * 0.26, 0.128, -0.02, 0.055, 0.068, 0.042);
+    oval(head, toonMat(0xde8564), side * 0.281, 0.126, -0.045, 0.019, 0.033, 0.018, 0);
+    // Відблиск і райдужка. Брови й усмішка без подвійного темного канта.
+    oval(head, toonMat(0x286080), side * 0.102, 0.19, -0.274, 0.042, 0.049, 0.016, 0);
+    oval(head, navy, side * 0.099, 0.197, -0.286, 0.029, 0.036, 0.012, 0);
+    oval(head, toonMat(0xffffff), side * 0.099 + 0.011, 0.212, -0.297, 0.011, 0.012, 0.006, 0);
+    oval(head, hair, side * 0.106, 0.271, -0.223, 0.062, 0.017, 0.022, 0).rotation.z = side * 0.17;
+    oval(head, toonMat(0xf89774), side * 0.148, 0.101, -0.216, 0.041, 0.018, 0.011, 0).rotation.y = -side * 0.59;
+
+    // Рукави з відбивними смугами, рукавички з відкритими пальцями.
+    profile(arm, 'sleeve', blue, [
+      [0.072, -0.52], [0.106, -0.46], [0.1, -0.34], [0.088, -0.305],
+      [0.103, -0.267], [0.115, -0.07], [0.112, 0.005], [0.067, 0.068], [0, 0.084],
+    ]);
+    put(arm, cylinder(0.116, 0.114, 0.051, ivory, 10), 0, -0.157, 0);
+    put(arm, cylinder(0.112, 0.104, 0.052, gold, 10), 0, -0.468, 0);
+    oval(arm, navy, 0, -0.575, -0.008, 0.096, 0.128, 0.112, 0.43);
+    oval(arm, toonMat(spec.skin), -side * 0.061, -0.62, -0.087, 0.047, 0.065, 0.045);
+    for (let j = -1; j <= 1; j++) {
+      oval(arm, toonMat(spec.skin), 0, -0.661, -0.007 + j * 0.053, 0.072, 0.043, 0.036, 0.1);
+    }
+    // Брюки-карго з накладними кишенями й захистом коліна.
+    profile(leg, 'pants', denim, [
+      [0.091, -0.71], [0.122, -0.654], [0.106, -0.61], [0.114, -0.535],
+      [0.109, -0.407], [0.13, -0.255], [0.133, -0.078], [0.105, 0],
+    ]).scale.z = 1.08;
+    put(leg, box(0.064, 0.167, 0.183, navy), side * 0.12, -0.217, 0);
+    put(leg, box(0.073, 0.043, 0.197, toonMat(0x5c728b)), side * 0.122, -0.157, 0);
+    put(leg, box(0.012, 0.047, 0.038, gold), side * 0.159, -0.191, 0, 0.1);
+    oval(leg, navy, 0, -0.479, -0.104, 0.093, 0.108, 0.054);
+    put(leg, box(0.099, 0.027, 0.021, toonMat(0x647b93)), 0, -0.465, -0.154);
+    put(leg, cylinder(0.119, 0.112, 0.136, navy, 10), 0, -0.732, 0);
+    put(leg, cylinder(0.124, 0.122, 0.033, gold, 10), 0, -0.684, 0);
+    oval(leg, navy, 0, -0.812, -0.068, 0.133, 0.103, 0.218, 0.53);
+    const sole = put(leg, cylinder(0.139, 0.13, 0.063, ivory, 10), 0, -0.88, -0.067);
+    sole.scale.z = 1.66;
+    for (let i = 0; i < 2; i++) {
+      put(leg, box(0.141, 0.019, 0.029, toonMat(0x738aab)), 0, -0.718 - i * 0.019, -0.134 - i * 0.04, 0.06);
+    }
+  }
+  const collar = put(torso, cylinder(0.223, 0.194, 0.105, navy, 12), 0, 0.688, 0.006);
+  collar.scale.z = 0.9;
+  for (const side of [-1, 1]) {
+    const flap = put(torso, box(0.091, 0.144, 0.043, toonMat(0x65bbf4)), 0.068 * side, 0.628, -0.185);
+    flap.rotation.set(0.36, 0, -side * 0.5);
+  }
+  put(torso, box(0.038, 0.54, 0.024, navy), 0, 0.352, -0.228, 0.15);
+  put(torso, box(0.054, 0.091, 0.029, gold), 0, 0.531, -0.245);
+  put(torso, box(0.024, 0.026, 0.016, navy), 0, 0.513, -0.262, 0);
+}
+
 export function makeHero(skinId = 'classic', heroColors = null) {
+  const template = skinId === 'classic' && castTemplate('hero');
+  if (template) {
+    const rig = cloneRig(template);
+    rig.heroSkin = skinId;
+    updateRig(rig, 0);
+    return rig;
+  }
   const builders = {
     classic() {
       const rig = makeHumanoid({
         scale: 1.0, skin: 0xffc9a3, shirt: 0x2f80c3, pants: 0x474f63, shoes: 0x303642,
-        eyeL: 0.058, eyeR: 0.058, mouth: 'smile', mouthColor: 0x8a4b3a,
-        brow: -0.08, cast: 'all',
+        outfit: 'rescue', eyeL: 0.067, eyeR: 0.067, mouth: 'smile', mouthColor: 0x733231,
+        brow: 0, cast: 'all',
       });
-      const capM = toonMat(0xff8c42);
-      const capTop = sphere(0.275, capM, 16, 10);
-      capTop.position.y = 0.2;
-      capTop.scale.set(1, 0.62, 1);
-      const brim = box(0.3, 0.035, 0.18, capM);
-      brim.position.set(0, 0.26, -0.3);
-      rig.parts.head.add(capTop, brim);
+      buildHeroHat(rig.parts.head, 'cap', 0xff8c42);
+      dressRescuer(rig);
       return rig;
     },
     ninja() {
@@ -2963,17 +3412,18 @@ export function makeHero(skinId = 'classic', heroColors = null) {
       });
       // бандана з хвостиком
       const banM = toonMat(0x2a2f3a);
-      const ban = sphere(0.285, banM, 16, 10);
-      ban.position.y = 0.22;
-      ban.scale.set(1.02, 0.55, 1.02);
+      const ban = sphere(0.272, banM, 16, 10);
+      ban.position.y = 0.362;
+      ban.scale.set(1, 0.49, 1);
       rig.parts.head.add(ban);
       const knot = box(0.1, 0.16, 0.05, banM);
-      knot.position.set(0.22, 0.12, 0.18);
+      knot.position.set(0.22, 0.273, 0.155);
       knot.rotation.z = -0.5;
       rig.parts.head.add(knot);
       // пов'язка на око
-      const patch = box(0.09, 0.07, 0.03, toonMat(0x1a1a1a));
-      patch.position.set(-0.105, 0.2, -0.245);
+      const patch = sphere(0.078, banM, 8, 6);
+      patch.scale.z = 0.5;
+      patch.position.set(-0.105, 0.2, -0.268);
       rig.parts.head.add(patch);
       // череп на грудях і пояс
       const skull = sphere(0.06, toonMat(0xf5f0e0), 8, 6);
@@ -3082,15 +3532,9 @@ export function makeHero(skinId = 'classic', heroColors = null) {
         eyeL: 0.058, eyeR: 0.058, mouth: 'smile', mouthColor: 0x8a4b3a,
         brow: -0.08, cast: 'all', sleeves: 'shirt',
       });
-      const camo = toonMat(0x3f512c);
-      const helmet = sphere(0.29, camo, 16, 10);
-      helmet.position.y = 0.22;
-      helmet.scale.set(1.05, 0.62, 1.05);
-      const brim = box(0.34, 0.035, 0.18, camo);
-      brim.position.set(0, 0.24, -0.28);
+      buildHeroHat(rig.parts.head, 'cap', 0x3f512c);
       const vest = box(0.42, 0.34, 0.05, toonMat(0x2f3d24));
       vest.position.set(0, 0.3, -0.27);
-      rig.parts.head.add(helmet, brim);
       rig.parts.torso.add(vest);
       return rig;
     },
@@ -3102,11 +3546,12 @@ export function makeHero(skinId = 'classic', heroColors = null) {
       });
       const robeM = toonMat(0x5a2a8a);
       const goldM = toonMat(0xffd23f, 0xd19918, 0.45);
-      const hat = cone(0.24, 0.48, robeM, 12);
-      hat.position.y = 0.52;
+      const hat = cone(0.274, 0.446, robeM, 12);
+      hat.position.y = 0.558;
       hat.rotation.x = -0.12;
       const brim = cylinder(0.3, 0.32, 0.05, robeM, 14);
-      brim.position.y = 0.26;
+      brim.position.y = 0.348;
+      brim.userData.outlineScale = 0.28;
       rig.parts.head.add(hat, brim);
       const star = cylinder(0.06, 0.06, 0.025, goldM, 5);
       star.rotation.x = Math.PI / 2;
@@ -3226,10 +3671,10 @@ export function makeHero(skinId = 'classic', heroColors = null) {
       });
       const armor = toonMat(0x8b1e1e), gold = toonMat(0xf4c430, 0xc99018, 0.3), dark = toonMat(0x222733);
       const helm = sphere(0.28, dark, 16, 10);
-      helm.position.y = 0.2;
-      helm.scale.set(1.06, 0.62, 1.06);
+      helm.position.y = 0.367;
+      helm.scale.set(1.03, 0.54, 1.03);
       const crest = cone(0.08, 0.28, gold, 8);
-      crest.position.y = 0.42;
+      crest.position.y = 0.525;
       rig.parts.head.add(helm, crest);
       const chest = box(0.46, 0.36, 0.06, armor);
       chest.position.set(0, 0.28, -0.26);
@@ -3265,14 +3710,15 @@ export function makeHero(skinId = 'classic', heroColors = null) {
         brow: -0.08, cast: 'all', sleeves: 'shirt',
       });
       const hatM = toonMat(0xb77d35);
-      const hat = cylinder(0.24, 0.28, 0.08, hatM, 14);
-      hat.position.y = 0.28;
+      const hat = cylinder(0.214, 0.254, 0.15, hatM, 14);
+      hat.position.y = 0.421;
       const brim = cylinder(0.34, 0.34, 0.035, hatM, 14);
-      brim.position.y = 0.22;
-      const pack = box(0.32, 0.42, 0.18, toonMat(0x6f8f4f));
-      pack.position.set(0, 0.36, 0.31);
-      rig.parts.head.add(hat, brim);
-      rig.parts.torso.add(pack);
+      brim.position.y = 0.347;
+      brim.userData.outlineScale = 0.28;
+      const band = cylinder(0.25, 0.257, 0.045, toonMat(0x6f482e), 14);
+      band.position.y = 0.381;
+      rig.parts.head.add(hat, brim, band);
+      buildHeroBack(rig, 'pack', 0x6f8f4f);
       return rig;
     },
     rainbow() {
@@ -3299,10 +3745,11 @@ export function makeHero(skinId = 'classic', heroColors = null) {
         brow: -0.05, cast: 'all', sleeves: 'shirt',
       });
       const straw = toonMat(0xd8b45a);
-      const hat = cylinder(0.25, 0.29, 0.08, straw, 14);
-      hat.position.y = 0.28;
+      const hat = cylinder(0.225, 0.262, 0.13, straw, 14);
+      hat.position.y = 0.415;
       const brim = cylinder(0.36, 0.36, 0.035, straw, 14);
-      brim.position.y = 0.22;
+      brim.position.y = 0.347;
+      brim.userData.outlineScale = 0.28;
       const bib = box(0.3, 0.32, 0.04, toonMat(0x2f6f45));
       bib.position.set(0, 0.32, -0.27);
       const leaf = cone(0.06, 0.18, toonMat(0x58c14c), 8);
@@ -3426,7 +3873,7 @@ export function makeHero(skinId = 'classic', heroColors = null) {
       const b = bodySpec(hc.body || 'regular');
       const rig = makeHumanoid({
         scale: 1.0,
-        skin: hc.skin || 0xffc9a3, shirt: hc.shirt || 0x2f80c3, pants: hc.pants || 0x474f63,
+        skin: hc.skin ?? 0xffc9a3, shirt: hc.shirt ?? 0x2f80c3, pants: hc.pants ?? 0x474f63,
         shoes: hc.shoes != null ? hc.shoes : 0x303642,
         eyeL: 0.058, eyeR: 0.058, mouth: f.mouth, teeth: f.teeth, mouthColor: 0x8a4b3a, brow: -0.08, cast: 'all',
         ...b,
@@ -3434,14 +3881,31 @@ export function makeHero(skinId = 'classic', heroColors = null) {
       rig.spec.body = hc.body || 'regular';
       // 🎩 обрана шапка (колір hatColor); за замовчуванням кепка кольору сорочки
       const hatId = hc.hat || 'cap';
-      const hatCol = hc.hatColor != null ? hc.hatColor : (hc.shirt || 0x2f80c3);
+      const hatCol = hc.hatColor ?? hc.shirt ?? 0x2f80c3;
       buildHeroHat(rig.parts.head, hatId, hatCol);
       buildHeroHair(rig.parts.head, hc.hair || 'none', hatCol);
       buildHeroAccessory(rig, hc.accessory || 'none', hatCol);
       buildHeroBack(rig, hc.back || 'pack', hc.shirt);
       // 😎 окуляри для «крутого» обличчя
       if (f.glasses) {
-        const gl = box(0.34, 0.07, 0.04, toonMat(0x1a1a1a)); gl.position.set(0, 0.07, -0.235); rig.parts.head.add(gl);
+        const frame = toonMat(0x11213b);
+        const bridge = box(0.095, 0.032, 0.034, frame);
+        bridge.position.set(0, 0.21, -rig.spec.headR - 0.013);
+        rig.parts.head.add(bridge);
+        for (const side of [-1, 1]) {
+          const lens = sphere(0.086, frame, 10, 6);
+          lens.userData.outlineScale = 0.3;
+          lens.scale.set(1.1, 0.85, 0.4);
+          lens.position.set(side * 0.105, 0.2, -rig.spec.headR - 0.012);
+          const glint = box(0.026, 0.06, 0.012, toonMat(0x78d5ee));
+          glint.rotation.z = -0.55;
+          glint.userData.outlineScale = 0.1;
+          glint.position.set(lens.position.x + 0.026, 0.215, lens.position.z - 0.032);
+          const temple = box(0.03, 0.032, 0.205, frame);
+          temple.position.set(side * 0.2, 0.212, lens.position.z + 0.095);
+          temple.rotation.y = side * 0.425;
+          rig.parts.head.add(lens, glint, temple);
+        }
       }
       return rig;
     },
@@ -3449,12 +3913,28 @@ export function makeHero(skinId = 'classic', heroColors = null) {
   const safeSkinId = Object.hasOwn(builders, skinId) ? skinId : 'classic';
   const rig = builders[safeSkinId]();
   rig.heroSkin = safeSkinId;
+  // Плечові шви й пояс перекривають стики жорстких частин під час руху.
+  for (const side of [-1, 1]) {
+    const shoulder = sphere(0.12, toonMat(rig.spec.shirt), 8, 6);
+    shoulder.position.set(side * (0.25 * rig.spec.belly + 0.042), 0.546, 0);
+    shoulder.scale.set(1.29, 0.97, 1.05);
+    rig.parts.torso.add(shoulder);
+  }
+  const waist = cylinder(0.247, 0.262, 0.183, toonMat(rig.spec.pants), 12);
+  waist.position.y = -0.025;
+  waist.scale.set(rig.spec.belly, 1, 0.76 * rig.spec.belly);
+  rig.parts.torso.add(waist);
+  if (safeSkinId === 'classic' || safeSkinId === 'custom') {
+    const belt = cylinder(0.252, 0.264, 0.085, toonMat(0x1b3452), 12);
+    belt.scale.set(rig.spec.belly, 1, 0.85 * rig.spec.belly);
+    belt.position.y = 0.031;
+    const buckle = box(0.105, 0.088, 0.036, toonMat(0xffb546));
+    buckle.position.set(0, 0.035, -0.228 * rig.spec.belly);
+    rig.parts.torso.add(belt, buckle);
+  }
   // спільне для всіх скінів: рюкзачок (крім скінів зі своїм предметом на спині)
-  if (safeSkinId !== 'astro' && safeSkinId !== 'custom' && safeSkinId !== 'angel' && safeSkinId !== 'demon' && safeSkinId !== 'radiation') {
-    const packM = toonMat(safeSkinId === 'ninja' ? 0x394150 : 0x55a04b);
-    const pack = box(0.34, 0.4, 0.16, packM);
-    pack.position.set(0, 0.34, 0.3);
-    rig.parts.torso.add(pack);
+  if (!['astro', 'custom', 'angel', 'demon', 'radiation', 'hunter', 'legend', 'super', 'wizard', 'traveler'].includes(safeSkinId)) {
+    buildHeroBack(rig, 'pack', safeSkinId === 'ninja' ? 0x394150 : 0x55a04b);
   }
   bakeRig(rig, true);
   return rig;
@@ -3463,7 +3943,76 @@ export function makeHero(skinId = 'classic', heroColors = null) {
 const CIV_SHIRTS = [0xe2725b, 0x6fa8dc, 0xc99fd1, 0xf2c14e];
 const CIV_SKINS = [0xffc9a3, 0xf2b48c, 0xffd9b8];
 
-export function makeCivilian(kind, rng) {
+// Мешканці Сонячного потрапляють у крупний план біля хліва. Одяг
+// приєднується до основної сітки, додаткового проходу за кожен аксесуар немає.
+function dressVillager(rig) {
+  const {head, torso, armL, armR, legL, legR} = rig.parts;
+  const medic = rig.civKind === 'medic', child = rig.civKind === 'kid';
+  const cloth = toonMat(rig.spec.shirt), trousers = toonMat(rig.spec.pants);
+  const dark = toonMat(0x243653), white = toonMat(0xfff8e7);
+  const trim = toonMat(medic ? 0x00898e : child ? 0xfbb54a : 0xeec14a);
+  const hair = toonMat(medic ? 0x793c37 : child ? 0x643a27 : 0xd7d8d1);
+  function put(parent, mesh, x, y, z) {
+    mesh.position.set(x, y, z);
+    parent.add(mesh);
+    return mesh;
+  }
+  function oval(parent, mat, x, y, z, w, h, d) {
+    const m = put(parent, sphere(1, mat, 10, 7), x, y, z);
+    m.scale.set(w,h,d);
+    return m;
+  }
+  oval(torso, trousers, 0, -.025, 0, .262, .163, .195);
+  put(torso, cylinder(.256, .274, .19, cloth, 12), 0, .091, 0).scale.z = .85;
+  put(torso, cylinder(.275, .272, .042, trim, 12), 0, .006, 0).scale.z = .86;
+  for (const dir of [-1,1]) {
+    const leg = dir < 0 ? legL : legR, arm = dir < 0 ? armL : armR;
+    arm.position.x = dir * .313;
+    oval(arm, cloth, 0, -.043, 0, .136, .16, .135);
+    put(arm, cylinder(.103,.098,.067,trim,10),0,-.498,0);
+    oval(arm, toonMat(rig.spec.skin), -dir*.067, -.599, -.071, .044,.063,.042);
+    put(leg, cylinder(.112, .11, .143, trousers, 10),0,-.735,0);
+    put(leg, cylinder(.116, .115, .052, trim, 10),0,-.714,0);
+    oval(leg, dark, 0,-.82,-.053, .119,.10,.176);
+    put(leg, box(.207,.048,.347,white),0,-.898,-.048);
+    for (let i=0;i<2;i++) put(leg, box(.115,.012,.024,white),0,-.753-.018*i,-.133-.026*i);
+    oval(head, toonMat(rig.spec.skin), dir*(rig.spec.headR-.01), .134,0, .055,.066,.048);
+    oval(head, hair, dir*.211,.238,-.078,.06,.099,.067);
+  }
+  if (medic) {
+    oval(head,hair,0,.177,.084,.269,.213,.212);
+    oval(head,hair,0,.18,.324,.125,.118,.123);
+    put(head,cylinder(.239,.25,.036,trim,16),0,.341,0);
+    put(head,box(.105,.031,.023,toonMat(0xd32f2f)),0,.387,-.23);
+    for (let i=0;i<3;i++) put(torso,box(.046,.027,.02,trim),0,.087+i*.073,-.23);
+    // Сумка з клапаном і світлою окантовкою.
+    oval(torso,trim,0,.308,.272,.241,.27,.112);
+    put(torso,box(.34,.21,.057,dark),0,.268,.341);
+    put(torso,box(.357,.064,.062,white),0,.358,.354);
+  } else if (child) {
+    oval(head,hair,0,.273,.072,.336,.222,.298);
+    for(let i=-1;i<=1;i++) oval(head,hair,.148*i,.174,.205,.152,.168,.132);
+    for (let i=-2; i<=2; i++) oval(head,hair,.106*i,.323,-.195+.012*i*i,.095,.086,.092);
+    oval(torso,trim,0,.601,.128,.291,.132,.215);
+    put(torso,box(.26,.13,.057,dark),0,.177,-.206);
+    put(torso,box(.224,.03,.025,trim),0,.217,-.241);
+  } else {
+    for (const dir of [-1,1]) {
+      const rim = new THREE.Mesh(cachedGeo('reading-frame', () => new THREE.TorusGeometry(.079,.012,5,16)),dark);
+      put(head,rim,dir*.102,.194,-.294);
+      oval(head,hair,dir*.122,.318,-.18,.128,.062,.095);
+      oval(torso,trim,dir*.118,.577,-.178,.127,.067,.059).rotation.z = dir*.36;
+    }
+    put(head,box(.053,.018,.02,dark),0,.195,-.293);
+    for (let i=0;i<4;i++) oval(torso,white,0,.16+i*.092,-.234,.022,.023,.019);
+  }
+  rig.spec.outfit = 'village';
+  bakeRigSkinned(rig);
+  return rig;
+}
+
+export function makeCivilian(kind, rng, district = null) {
+  const village = district === true || district === 'UKR';
   if (kind.startsWith('astronaut-')) {
     const role = kind.slice('astronaut-'.length);
     const accents = { commander: 0xd84b43, engineer: 0x3c78c5, medic: 0x45a66b };
@@ -3510,47 +4059,27 @@ export function makeCivilian(kind, rng) {
       skin: rng.pick(CIV_SKINS), shirt: shirts[instrument] || 0xd84735, pants: 0x282b35, shoes: 0x17191f,
       mouth: 'smile', brow: -0.05,
     });
-    const hat = new THREE.Group();
-    const hatM = toonMat(0x20232b);
-    const brim = cylinder(0.35, 0.35, 0.045, hatM, 14);
-    const crown = cylinder(0.2, 0.24, 0.18, hatM, 12);
-    crown.position.y = 0.1;
-    hat.add(brim, crown);
-    hat.position.y = 0.38;
-    rig.parts.head.add(hat);
-
-    const prop = new THREE.Group();
-    prop.name = `instrument-${instrument}`;
-    if (instrument === 'trumpet') {
-      const brass = toonMat(0xe3b83f, 0xa86b16, 0.35);
-      const pipe = cylinder(0.045, 0.045, 0.72, brass, 10);
-      pipe.rotation.x = Math.PI / 2;
-      const bell = cone(0.14, 0.28, brass, 12);
-      bell.rotation.x = Math.PI / 2;
-      bell.position.z = -0.48;
-      prop.add(pipe, bell);
-      prop.position.set(0.08, 0.35, -0.45);
-    } else if (instrument === 'guitar') {
-      const wood = toonMat(0xb7652d);
-      const body = sphere(0.25, wood, 12, 9);
-      body.scale.set(0.85, 1.25, 0.3);
-      const neck = box(0.08, 0.62, 0.06, toonMat(0x6d3d24));
-      neck.position.y = 0.4;
-      prop.add(body, neck);
-      prop.rotation.z = -0.45;
-      prop.position.set(0.08, 0.18, -0.35);
-    } else {
-      const shell = cylinder(0.3, 0.3, 0.28, toonMat(0xc83f36), 14);
-      shell.rotation.x = Math.PI / 2;
-      const rim = new THREE.Mesh(new THREE.TorusGeometry(0.3, 0.025, 6, 14), toonMat(0xe0b83f));
-      prop.add(shell, rim);
-      prop.position.set(0, 0.18, -0.42);
-    }
-    rig.parts.torso.add(prop);
     rig.civKind = kind;
     rig.instrument = instrument;
-    bakeRig(rig);
+    workwear(rig, 'ESP');
+    rig.spec.outfit = 'village';
+    rig.spec.wardrobe = 'ESP';
+    bakeRigSkinned(rig);
     return rig;
+  }
+  const outfit = workColors(district, kind);
+  if (outfit) {
+    // Зберігаємо кількість виборів RNG, щоб одяг не змінив решту карти.
+    const skin = kind === 'granny' ? 0xf2b48c : rng.pick(CIV_SKINS);
+    if (kind === 'kid') rng.pick(CIV_SHIRTS);
+    const rig = makeHumanoid({
+      ...outfit, skin, scale: kind === 'kid' ? .72 : kind === 'granny' ? .94 : 1,
+      headR: kind === 'kid' ? .31 : .27, mouth:'smile', brow:-.05,
+    });
+    rig.civKind = kind;
+    workwear(rig, district);
+    rig.spec.outfit = 'village';
+    return bakeRigSkinned(rig);
   }
   if (kind === 'medic') {
     const rig = makeHumanoid({
@@ -3572,6 +4101,7 @@ export function makeCivilian(kind, rng) {
     cr1.position.set(0, 0.38, -0.225);
     rig.parts.head.add(cap, cr1);
     rig.civKind = 'medic';
+    if (village) return dressVillager(rig);
     bakeRig(rig);
     return rig;
   }
@@ -3591,6 +4121,7 @@ export function makeCivilian(kind, rng) {
     knot.position.set(0, -0.05, -0.24);
     rig.parts.head.add(knot);
     rig.civKind = 'granny';
+    if (village) return dressVillager(rig);
     bakeRig(rig);
     return rig;
   }
@@ -3605,6 +4136,7 @@ export function makeCivilian(kind, rng) {
   hair.scale.set(1, 0.55, 1);
   rig.parts.head.add(hair);
   rig.civKind = 'kid';
+  if (village) return dressVillager(rig);
   bakeRig(rig);
   return rig;
 }
@@ -4501,6 +5033,7 @@ export function makeScooter(color = 0x4fd8ff) {
     g.add(grip);
   }
 
+  bakeGroupMeshes(g,{castShadow:true});
   const wheels = [];
   for (const wz of [-0.56, 0.48]) {
     const wheel = cylinder(0.12, 0.12, 0.07, darkM, 14);

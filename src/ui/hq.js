@@ -1,32 +1,42 @@
 // Штаб Рятівника: екран «Моя пригода» — мої цифри, печаті країн, бестіарій, ранг.
-// Дзеркало renderWardrobe: будує innerHTML у #hq-content. Жодного 3D.
+// Сцену перегляду створюємо лише для відкритої картки бестіарію.
 import { t } from '../i18n.js';
+import { openBestiary } from './bestiary.js';
+import { BESTIARY_TYPE_IDS } from '../zombies.js';
 import { COUNTRIES, CAMPAIGN_ORDER, isCountryOpen } from '../countries.js';
 import { goalInfo } from '../shop.js';
 import { CHAPTER1, CHAPTER2, CHAPTER2_UNLOCK_COUNTRIES } from '../chapter.js';
 
-const BESTIARY = [
-  { id: 'walker', icon: '🧟', name: t('Волоцюга'), desc: t('Повільний, зате їх багато!') },
-  { id: 'runner', icon: '🏃', name: t('Бігун'), desc: t('Мчить на тебе — не лови ґав!') },
-  { id: 'tank', icon: '🦣', name: t('Здоровань'), desc: t('Великий і живучий, б’є боляче.') },
-  { id: 'shield', icon: '🛡', name: t('Щитоносець'), desc: t('Ховається за щитом — зайди ззаду!') },
-  { id: 'ironclad', icon: '🦾', name: t('Броньовик'), desc: t('Залізний нагрудник, та голова вразлива.') },
-  { id: 'gunner', icon: '🔫', name: t('Стрілець'), desc: t('Тримає дистанцію і стріляє.') },
-  { id: 'wizard', icon: '🧙', name: t('Чаклун'), desc: t('Кайтить, ставить собі щит і шпурляє магію — добивай швидко!') },
-  { id: 'snowman', icon: '⛄', name: t('Сніговик'), desc: t('Кидається сніжками!') },
-  { id: 'spitter', icon: '🤮', name: t('Плювака'), desc: t('Плюється отрутою — ухиляйся.') },
-  { id: 'mummy', icon: '🧻', name: t('Мумія'), desc: t('Повільна, але жилава і боляче хапає.') },
-  { id: 'gladiator', icon: '🛡️', name: t('Гладіатор'), desc: t('Бронзовий шолом, меч і щит — розганяється у випад!') },
-  { id: 'samurai', icon: '🗡️', name: t('Самурай'), desc: t('Катана, темна броня і швидкий ривок.') },
-  { id: 'terracotta', icon: '🏺', name: t('Теракотовий воїн'), desc: t('Глиняна броня і спис — розганяється у важкий випад!') },
-  { id: 'shaman', icon: '🪬', name: t('Зомбі-шаман'), desc: t('Воскресає один раз — добий двічі! Може лишити тотем безсмертя.') },
-  { id: 'robot', icon: '🤖', name: t('Зомбі-робот'), desc: t('Бойовий мех із пілотом-зомбі: меч зблизька, гармата здаля. Коли падає — ВИБУХАЄ! Відскоч.') },
-  { id: 'toro', icon: '🐂', name: t('Торо'), desc: t('Зомбі-бик — розганяється і б’є рогами!') },
-  { id: 'imp', icon: '🧟', name: t('Шкет'), desc: t('Дрібний і дуже швидкий — наздожене будь-кого!') },
-  { id: 'ghost', icon: '👻', name: t('Привид'), desc: t('Невидимий! Увімкни гаджет Ікс-рей, щоб його побачити.') },
-  { id: 'golden', icon: '🌟', name: t('Золотий зомбі'), desc: t('Тікає від тебе — дожени і отримай джекпот!') },
-  { id: 'boss', icon: '👑', name: t('Бос'), desc: t('Велетенський ватажок орди. Переможи — і врятуй країну!') },
-];
+const BESTIARY = {
+  walker: { icon: '🧟', name: t('Волоцюга'), desc: t('Повільний, зате їх багато!') },
+  runner: { icon: '🏃', name: t('Бігун'), desc: t('Мчить на тебе — не лови ґав!') },
+  headphones: { icon: '🎧', name: t('Меломан'), desc: t('Навушники на місці! Оглушення на нього не діє.') },
+  boxer: { icon: '🥊', name: t('Боксер'), desc: t('Рахуй удари! Кожен третій відкидає тебе назад.') },
+  tank: { icon: '🦣', name: t('Здоровань'), desc: t('Великий і живучий, б’є боляче.') },
+  stone: { icon: '🪨', name: t('Камʼяний зомбі'), desc: t('Ледве рухається, зате його удар оглушує на пів секунди.') },
+  moonbrute: { icon: '🌒', name: t('Місячний велетень'), desc: t('Має 1000 здоров’я, але крокує повільно. Легко оббігти!') },
+  shield: { icon: '🛡', name: t('Щитоносець'), desc: t('Ховається за щитом — зайди ззаду!') },
+  snowman: { icon: '⛄', name: t('Сніговик'), desc: t('Кидається сніжками!') },
+  spitter: { icon: '🤮', name: t('Плювака'), desc: t('Плюється отрутою — ухиляйся.') },
+  gunner: { icon: '🔫', name: t('Стрілець'), desc: t('Тримає дистанцію і стріляє.') },
+  archer: { icon: '🏰', name: t('Лучник'), desc: t('Вартує замок. Бачить далеко, але з поста не сходить.') },
+  ironclad: { icon: '🦾', name: t('Броньовик'), desc: t('Залізний нагрудник, та голова вразлива.') },
+  wizard: { icon: '🧙', name: t('Чаклун'), desc: t('Кайтить, ставить собі щит і шпурляє магію — добивай швидко!') },
+  mummy: { icon: '🧻', name: t('Мумія'), desc: t('Повільна, але жилава і боляче хапає.') },
+  toro: { icon: '🐂', name: t('Торо'), desc: t('Зомбі-бик — розганяється і б’є рогами!') },
+  gladiator: { icon: '🛡️', name: t('Гладіатор'), desc: t('Бронзовий шолом, меч і щит — розганяється у випад!') },
+  samurai: { icon: '🗡️', name: t('Самурай'), desc: t('Катана, темна броня і швидкий ривок.') },
+  terracotta: { icon: '🏺', name: t('Теракотовий воїн'), desc: t('Глиняна броня і спис — розганяється у важкий випад!') },
+  imp: { icon: '🧟', name: t('Шкет'), desc: t('Дрібний і дуже швидкий — наздожене будь-кого!') },
+  ghost: { icon: '👻', name: t('Привид'), desc: t('Невидимий! Увімкни гаджет Ікс-рей, щоб його побачити.') },
+  shaman: { icon: '🪬', name: t('Зомбі-шаман'), desc: t('Воскресає один раз — добий двічі! Може лишити тотем безсмертя.') },
+  robot: { icon: '🤖', name: t('Зомбі-робот'), desc: t('Бойовий мех із пілотом-зомбі: меч зблизька, гармата здаля. Коли падає — ВИБУХАЄ! Відскоч.') },
+  vampire: { icon: '🧛', name: t('Вампір'), desc: t('Полює вночі, а на світанку втрачає здоров’я.') },
+  splitter: { icon: '🪓', name: t('Розділювач'), desc: t('Щойно впаде, на його місці з’являться два прудкі малюки!') },
+  exploder: { icon: '💥', name: t('Підривник'), desc: t('Бачиш червоне коло? Мерщій за його межі!') },
+  boss: { icon: '👑', name: t('Бос'), desc: t('Велетенський ватажок орди. Переможи — і врятуй країну!') },
+  golden: { icon: '🌟', name: t('Золотий зомбі'), desc: t('Тікає від тебе — дожени і отримай джекпот!') },
+};
 
 export class RescueHQ {
   constructor(game) { this.game = game; }
@@ -35,7 +45,30 @@ export class RescueHQ {
     const root = document.getElementById('hq-content');
     if (!root) return;
     // ⭐ складність (і пресети, і зірки) живе в одному місці — у Налаштуваннях
-    root.innerHTML = this._goalHtml(this.game.save) + this._statsHtml(this.game.save) + this._adventureHtml(this.game.save) + this._chapterHtml(this.game.save) + this._bestiaryHtml(this.game.save);
+    const save = this.game.save;
+    const got = BESTIARY_TYPE_IDS.filter((id) => save.bestiary?.[id] > 0).length;
+    const title = t('📖 Бестіарій {got}/{tot}', { got, tot: BESTIARY_TYPE_IDS.length });
+    const shortcut = `<button class="hq-index-link" type="button" aria-controls="hq-index">
+      <b>${title}</b><span>${got || save.bestiary?.golden ? t('Гортай відкриті картки у 3D') : t('Перемагай зомбі, щоб відкривати картки')} ↓</span>
+    </button>`;
+    root.innerHTML = shortcut + this._goalHtml(save) + this._statsHtml(save)
+      + this._adventureHtml(save) + this._chapterHtml(save) + this._bestiaryHtml(save, title);
+    root.querySelector('.hq-index-link').onclick = () => {
+      const heading = root.querySelector('#hq-index');
+      heading.focus({ preventScroll: true });
+      heading.scrollIntoView({ block: 'start' });
+    };
+    const cards = [...root.querySelectorAll('button.hq-beast[data-beast]')];
+    const entries = cards.map(({ dataset: { beast: id } }) => ({
+      id, ...BESTIARY[id], count: Number(this.game.save.bestiary[id]),
+    }));
+    cards.forEach((card, i) => card.addEventListener('click', () => {
+      this.game.audio.click();
+      this.viewer = openBestiary(entries, i);
+      this.viewer.addEventListener('close', (e) => {
+        if (this.viewer === e.target) this.viewer = null;
+      }, { once: true });
+    }));
   }
 
   _goalHtml(save) {
@@ -111,16 +144,23 @@ export class RescueHQ {
     return h;
   }
 
-  _bestiaryHtml(save) {
+  _bestiaryHtml(save, title) {
     const b = save.bestiary || {};
-    const got = BESTIARY.filter((e) => (b[e.id] || 0) > 0).length;
-    let h = `<h3 class="hq-h">${t('📖 Бестіарій {got}/{tot}', { got, tot: BESTIARY.length })}</h3><div class="hq-bestiary">`;
-    for (const e of BESTIARY) {
-      const n = b[e.id] || 0;
-      if (n > 0) h += `<div class="hq-beast"><span class="hq-beast-i">${e.icon}</span><div class="hq-beast-name">${e.name}</div><div class="hq-beast-desc">${e.desc}</div><div class="hq-beast-n">${t('переможено {n}', { n })}</div></div>`;
-      else h += `<div class="hq-beast locked"><span class="hq-beast-i">❓</span><div class="hq-beast-name">???</div></div>`;
-    }
-    h += '</div>';
-    return h;
+    // Види для нагород і лічильника одні й ті самі. Золотим може бути звичайний зомбі.
+    const card = (id) => {
+      const n = Number(b[id]) || 0;
+      if (n <= 0) return '<div class="hq-beast locked"><span class="hq-beast-i">❓</span><div class="hq-beast-name">???</div></div>';
+      const e = BESTIARY[id];
+      return `<button type="button" class="hq-beast" data-beast="${id}" aria-haspopup="dialog">
+        <span class="hq-beast-i">${e.icon}</span>
+        <span class="hq-beast-name">${e.name}</span>
+        <span class="hq-beast-desc">${e.desc}</span>
+        <span class="hq-beast-n">${t('переможено {n}', { n })}</span>
+      </button>`;
+    };
+    return `<h3 id="hq-index" tabindex="-1" class="hq-h">${title}</h3>
+      <div class="hq-bestiary">${BESTIARY_TYPE_IDS.map(card).join('')}</div>
+      <h3 class="hq-h">${t('🌟 Рідкісний варіант')}</h3>
+      <div class="hq-bestiary hq-bestiary-bonus">${card('golden')}</div>`;
   }
 }

@@ -1,0 +1,1181 @@
+{
+  "totals": {
+    "houses": 812,
+    "entrances": 440,
+    "bridges": 68,
+    "footings": 244,
+    "roadSamples": 167848,
+    "roadMeters": 72681,
+    "guards": 188,
+    "walks": 52,
+    "meters": 56429,
+    "guidedLegs": 484,
+    "closestMission": 8.873382920200669
+  },
+  "matrix": [
+    {
+      "id": "UKR",
+      "size": "small",
+      "houses": 16,
+      "entrances": 7,
+      "bridges": 3,
+      "footings": 2,
+      "roadSamples": 2520,
+      "roadMeters": 1079,
+      "guards": 4,
+      "closestMission": 24.19487181744553,
+      "campaign": {
+        "meters": 773,
+        "guidedLegs": 12,
+        "blank": 0,
+        "steps": [
+          "ukr-rescue",
+          "ukr-signal",
+          "ukr-defense",
+          "ukr-rebuild"
+        ],
+        "won": true
+      }
+    },
+    {
+      "id": "UKR",
+      "size": "standard",
+      "houses": 16,
+      "entrances": 7,
+      "bridges": 3,
+      "footings": 2,
+      "roadSamples": 3745,
+      "roadMeters": 1619,
+      "guards": 4,
+      "closestMission": 13.219095598249986,
+      "campaign": {
+        "meters": 1023,
+        "guidedLegs": 12,
+        "blank": 0,
+        "steps": [
+          "ukr-rescue",
+          "ukr-signal",
+          "ukr-defense",
+          "ukr-rebuild"
+        ],
+        "won": true
+      }
+    },
+    {
+      "id": "UKR",
+      "size": "large",
+      "houses": 16,
+      "entrances": 7,
+      "bridges": 3,
+      "footings": 2,
+      "roadSamples": 4728,
+      "roadMeters": 2051,
+      "guards": 4,
+      "closestMission": 13.21909559825,
+      "campaign": {
+        "meters": 1330,
+        "guidedLegs": 12,
+        "blank": 0,
+        "steps": [
+          "ukr-rescue",
+          "ukr-signal",
+          "ukr-defense",
+          "ukr-rebuild"
+        ],
+        "won": true
+      }
+    },
+    {
+      "id": "UKR",
+      "size": "huge",
+      "houses": 16,
+      "entrances": 7,
+      "bridges": 3,
+      "footings": 2,
+      "roadSamples": 6195,
+      "roadMeters": 2699,
+      "guards": 4,
+      "closestMission": 13.21909559825,
+      "campaign": {
+        "meters": 1739,
+        "guidedLegs": 12,
+        "blank": 0,
+        "steps": [
+          "ukr-rescue",
+          "ukr-signal",
+          "ukr-defense",
+          "ukr-rebuild"
+        ],
+        "won": true
+      }
+    },
+    {
+      "id": "POL",
+      "size": "small",
+      "houses": 16,
+      "entrances": 8,
+      "bridges": 0,
+      "footings": 2,
+      "roadSamples": 2020,
+      "roadMeters": 865,
+      "guards": 3,
+      "closestMission": 31.983472347725186,
+      "campaign": {
+        "meters": 690,
+        "guidedLegs": 8,
+        "blank": 0,
+        "steps": [
+          "pol-bonfires",
+          "pol-train",
+          "pol-castle"
+        ],
+        "won": true
+      }
+    },
+    {
+      "id": "POL",
+      "size": "standard",
+      "houses": 16,
+      "entrances": 8,
+      "bridges": 0,
+      "footings": 2,
+      "roadSamples": 3003,
+      "roadMeters": 1298,
+      "guards": 3,
+      "closestMission": 14.98347234772518,
+      "campaign": {
+        "meters": 982,
+        "guidedLegs": 8,
+        "blank": 0,
+        "steps": [
+          "pol-bonfires",
+          "pol-train",
+          "pol-castle"
+        ],
+        "won": true
+      }
+    },
+    {
+      "id": "POL",
+      "size": "large",
+      "houses": 16,
+      "entrances": 8,
+      "bridges": 0,
+      "footings": 2,
+      "roadSamples": 3792,
+      "roadMeters": 1644,
+      "guards": 3,
+      "closestMission": 14.983472347725169,
+      "campaign": {
+        "meters": 1211,
+        "guidedLegs": 8,
+        "blank": 0,
+        "steps": [
+          "pol-bonfires",
+          "pol-train",
+          "pol-castle"
+        ],
+        "won": true
+      }
+    },
+    {
+      "id": "POL",
+      "size": "huge",
+      "houses": 16,
+      "entrances": 8,
+      "bridges": 0,
+      "footings": 2,
+      "roadSamples": 4971,
+      "roadMeters": 2164,
+      "guards": 3,
+      "closestMission": 14.983472347725169,
+      "campaign": {
+        "meters": 1604,
+        "guidedLegs": 8,
+        "blank": 0,
+        "steps": [
+          "pol-bonfires",
+          "pol-train",
+          "pol-castle"
+        ],
+        "won": true
+      }
+    },
+    {
+      "id": "DEU",
+      "size": "small",
+      "houses": 20,
+      "entrances": 11,
+      "bridges": 2,
+      "footings": 5,
+      "roadSamples": 2659,
+      "roadMeters": 1145,
+      "guards": 4,
+      "closestMission": 14.030837119324127,
+      "campaign": {
+        "meters": 486,
+        "guidedLegs": 11,
+        "blank": 0,
+        "steps": [
+          "deu-workshop",
+          "deu-convoy",
+          "deu-gate",
+          "deu-barracks"
+        ],
+        "won": true
+      }
+    },
+    {
+      "id": "DEU",
+      "size": "standard",
+      "houses": 20,
+      "entrances": 11,
+      "bridges": 2,
+      "footings": 5,
+      "roadSamples": 3959,
+      "roadMeters": 1718,
+      "guards": 4,
+      "closestMission": 14.030837119324127,
+      "campaign": {
+        "meters": 797,
+        "guidedLegs": 11,
+        "blank": 0,
+        "steps": [
+          "deu-workshop",
+          "deu-convoy",
+          "deu-gate",
+          "deu-barracks"
+        ],
+        "won": true
+      }
+    },
+    {
+      "id": "DEU",
+      "size": "large",
+      "houses": 20,
+      "entrances": 11,
+      "bridges": 2,
+      "footings": 5,
+      "roadSamples": 5001,
+      "roadMeters": 2176,
+      "guards": 4,
+      "closestMission": 14.030837119324127,
+      "campaign": {
+        "meters": 1012,
+        "guidedLegs": 11,
+        "blank": 0,
+        "steps": [
+          "deu-workshop",
+          "deu-convoy",
+          "deu-gate",
+          "deu-barracks"
+        ],
+        "won": true
+      }
+    },
+    {
+      "id": "DEU",
+      "size": "huge",
+      "houses": 20,
+      "entrances": 11,
+      "bridges": 2,
+      "footings": 5,
+      "roadSamples": 6561,
+      "roadMeters": 2863,
+      "guards": 4,
+      "closestMission": 14.030837119324127,
+      "campaign": {
+        "meters": 1385,
+        "guidedLegs": 11,
+        "blank": 0,
+        "steps": [
+          "deu-workshop",
+          "deu-convoy",
+          "deu-gate",
+          "deu-barracks"
+        ],
+        "won": true
+      }
+    },
+    {
+      "id": "FRA",
+      "size": "small",
+      "houses": 17,
+      "entrances": 9,
+      "bridges": 3,
+      "footings": 5,
+      "roadSamples": 1929,
+      "roadMeters": 822,
+      "guards": 5,
+      "closestMission": 19.420484427316296,
+      "campaign": {
+        "meters": 400,
+        "guidedLegs": 10,
+        "blank": 0,
+        "steps": [
+          "fra-kitchen",
+          "fra-balloon",
+          "fra-cellar",
+          "fra-bases"
+        ],
+        "won": true
+      }
+    },
+    {
+      "id": "FRA",
+      "size": "standard",
+      "houses": 17,
+      "entrances": 9,
+      "bridges": 3,
+      "footings": 5,
+      "roadSamples": 2863,
+      "roadMeters": 1233,
+      "guards": 5,
+      "closestMission": 22.83603125547371,
+      "campaign": {
+        "meters": 681,
+        "guidedLegs": 10,
+        "blank": 0,
+        "steps": [
+          "fra-kitchen",
+          "fra-balloon",
+          "fra-cellar",
+          "fra-bases"
+        ],
+        "won": true
+      }
+    },
+    {
+      "id": "FRA",
+      "size": "large",
+      "houses": 17,
+      "entrances": 9,
+      "bridges": 3,
+      "footings": 5,
+      "roadSamples": 3613,
+      "roadMeters": 1562,
+      "guards": 5,
+      "closestMission": 12.025637102183547,
+      "campaign": {
+        "meters": 864,
+        "guidedLegs": 10,
+        "blank": 0,
+        "steps": [
+          "fra-kitchen",
+          "fra-balloon",
+          "fra-cellar",
+          "fra-bases"
+        ],
+        "won": true
+      }
+    },
+    {
+      "id": "FRA",
+      "size": "huge",
+      "houses": 17,
+      "entrances": 9,
+      "bridges": 3,
+      "footings": 5,
+      "roadSamples": 4732,
+      "roadMeters": 2055,
+      "guards": 5,
+      "closestMission": 20.476882738521937,
+      "campaign": {
+        "meters": 1056,
+        "guidedLegs": 10,
+        "blank": 0,
+        "steps": [
+          "fra-kitchen",
+          "fra-balloon",
+          "fra-cellar",
+          "fra-bases"
+        ],
+        "won": true
+      }
+    },
+    {
+      "id": "ESP",
+      "size": "small",
+      "houses": 18,
+      "entrances": 10,
+      "bridges": 0,
+      "footings": 3,
+      "roadSamples": 1884,
+      "roadMeters": 805,
+      "guards": 4,
+      "closestMission": 10.8218224235525,
+      "campaign": {
+        "meters": 1031,
+        "guidedLegs": 8,
+        "blank": 0,
+        "steps": [
+          "esp-band",
+          "esp-bells",
+          "esp-fireworks",
+          "esp-manor"
+        ],
+        "won": true
+      }
+    },
+    {
+      "id": "ESP",
+      "size": "standard",
+      "houses": 18,
+      "entrances": 10,
+      "bridges": 0,
+      "footings": 3,
+      "roadSamples": 2803,
+      "roadMeters": 1208,
+      "guards": 4,
+      "closestMission": 9.052683810982533,
+      "campaign": {
+        "meters": 1528,
+        "guidedLegs": 8,
+        "blank": 0,
+        "steps": [
+          "esp-band",
+          "esp-bells",
+          "esp-fireworks",
+          "esp-manor"
+        ],
+        "won": true
+      }
+    },
+    {
+      "id": "ESP",
+      "size": "large",
+      "houses": 18,
+      "entrances": 10,
+      "bridges": 0,
+      "footings": 3,
+      "roadSamples": 3531,
+      "roadMeters": 1530,
+      "guards": 4,
+      "closestMission": 9.429064995078782,
+      "campaign": {
+        "meters": 1950,
+        "guidedLegs": 8,
+        "blank": 0,
+        "steps": [
+          "esp-band",
+          "esp-bells",
+          "esp-fireworks",
+          "esp-manor"
+        ],
+        "won": true
+      }
+    },
+    {
+      "id": "ESP",
+      "size": "huge",
+      "houses": 18,
+      "entrances": 10,
+      "bridges": 0,
+      "footings": 3,
+      "roadSamples": 4629,
+      "roadMeters": 2013,
+      "guards": 4,
+      "closestMission": 8.873382920200669,
+      "campaign": {
+        "meters": 2851,
+        "guidedLegs": 8,
+        "blank": 0,
+        "steps": [
+          "esp-band",
+          "esp-bells",
+          "esp-fireworks",
+          "esp-manor"
+        ],
+        "won": true
+      }
+    },
+    {
+      "id": "PRT",
+      "size": "small",
+      "houses": 17,
+      "entrances": 10,
+      "bridges": 0,
+      "footings": 2,
+      "roadSamples": 2004,
+      "roadMeters": 855,
+      "guards": 3,
+      "closestMission": 14.247288507642226,
+      "campaign": {
+        "meters": 520,
+        "guidedLegs": 7,
+        "blank": 0,
+        "steps": [
+          "prt-fishers",
+          "prt-lighthouse",
+          "prt-docks"
+        ],
+        "won": true
+      }
+    },
+    {
+      "id": "PRT",
+      "size": "standard",
+      "houses": 17,
+      "entrances": 10,
+      "bridges": 0,
+      "footings": 2,
+      "roadSamples": 2974,
+      "roadMeters": 1282,
+      "guards": 3,
+      "closestMission": 14.247288507642228,
+      "campaign": {
+        "meters": 796,
+        "guidedLegs": 7,
+        "blank": 0,
+        "steps": [
+          "prt-fishers",
+          "prt-lighthouse",
+          "prt-docks"
+        ],
+        "won": true
+      }
+    },
+    {
+      "id": "PRT",
+      "size": "large",
+      "houses": 17,
+      "entrances": 10,
+      "bridges": 0,
+      "footings": 2,
+      "roadSamples": 3751,
+      "roadMeters": 1624,
+      "guards": 3,
+      "closestMission": 14.24728850764222,
+      "campaign": {
+        "meters": 1007,
+        "guidedLegs": 7,
+        "blank": 0,
+        "steps": [
+          "prt-fishers",
+          "prt-lighthouse",
+          "prt-docks"
+        ],
+        "won": true
+      }
+    },
+    {
+      "id": "PRT",
+      "size": "huge",
+      "houses": 17,
+      "entrances": 10,
+      "bridges": 0,
+      "footings": 2,
+      "roadSamples": 4917,
+      "roadMeters": 2137,
+      "guards": 3,
+      "closestMission": 14.24728850764222,
+      "campaign": {
+        "meters": 1371,
+        "guidedLegs": 7,
+        "blank": 0,
+        "steps": [
+          "prt-fishers",
+          "prt-lighthouse",
+          "prt-docks"
+        ],
+        "won": true
+      }
+    },
+    {
+      "id": "ITA",
+      "size": "small",
+      "houses": 17,
+      "entrances": 9,
+      "bridges": 5,
+      "footings": 14,
+      "roadSamples": 1814,
+      "roadMeters": 771,
+      "guards": 3,
+      "closestMission": 10.743961209068036,
+      "campaign": {
+        "meters": 390,
+        "guidedLegs": 9,
+        "blank": 0,
+        "steps": [
+          "ita-trattoria",
+          "ita-aqueduct",
+          "ita-legion"
+        ],
+        "won": true
+      }
+    },
+    {
+      "id": "ITA",
+      "size": "standard",
+      "houses": 17,
+      "entrances": 9,
+      "bridges": 5,
+      "footings": 14,
+      "roadSamples": 2689,
+      "roadMeters": 1157,
+      "guards": 3,
+      "closestMission": 9.78072067892248,
+      "campaign": {
+        "meters": 581,
+        "guidedLegs": 9,
+        "blank": 0,
+        "steps": [
+          "ita-trattoria",
+          "ita-aqueduct",
+          "ita-legion"
+        ],
+        "won": true
+      }
+    },
+    {
+      "id": "ITA",
+      "size": "large",
+      "houses": 17,
+      "entrances": 9,
+      "bridges": 5,
+      "footings": 14,
+      "roadSamples": 3388,
+      "roadMeters": 1465,
+      "guards": 3,
+      "closestMission": 9.088621292162193,
+      "campaign": {
+        "meters": 726,
+        "guidedLegs": 9,
+        "blank": 0,
+        "steps": [
+          "ita-trattoria",
+          "ita-aqueduct",
+          "ita-legion"
+        ],
+        "won": true
+      }
+    },
+    {
+      "id": "ITA",
+      "size": "huge",
+      "houses": 17,
+      "entrances": 9,
+      "bridges": 5,
+      "footings": 14,
+      "roadSamples": 4443,
+      "roadMeters": 1928,
+      "guards": 3,
+      "closestMission": 11.031607263225347,
+      "campaign": {
+        "meters": 968,
+        "guidedLegs": 9,
+        "blank": 0,
+        "steps": [
+          "ita-trattoria",
+          "ita-aqueduct",
+          "ita-legion"
+        ],
+        "won": true
+      }
+    },
+    {
+      "id": "TUR",
+      "size": "small",
+      "houses": 17,
+      "entrances": 10,
+      "bridges": 0,
+      "footings": 4,
+      "roadSamples": 2069,
+      "roadMeters": 888,
+      "guards": 5,
+      "closestMission": 9.645859945544773,
+      "campaign": {
+        "meters": 1116,
+        "guidedLegs": 14,
+        "blank": 0,
+        "steps": [
+          "tur-bazaar",
+          "tur-lighthouse",
+          "tur-spices",
+          "tur-rescue-ship"
+        ],
+        "won": true
+      }
+    },
+    {
+      "id": "TUR",
+      "size": "standard",
+      "houses": 17,
+      "entrances": 10,
+      "bridges": 0,
+      "footings": 4,
+      "roadSamples": 3077,
+      "roadMeters": 1332,
+      "guards": 5,
+      "closestMission": 12.899771388966029,
+      "campaign": {
+        "meters": 1617,
+        "guidedLegs": 14,
+        "blank": 0,
+        "steps": [
+          "tur-bazaar",
+          "tur-lighthouse",
+          "tur-spices",
+          "tur-rescue-ship"
+        ],
+        "won": true
+      }
+    },
+    {
+      "id": "TUR",
+      "size": "large",
+      "houses": 17,
+      "entrances": 10,
+      "bridges": 0,
+      "footings": 4,
+      "roadSamples": 3883,
+      "roadMeters": 1688,
+      "guards": 5,
+      "closestMission": 18.767704324302503,
+      "campaign": {
+        "meters": 2063,
+        "guidedLegs": 14,
+        "blank": 0,
+        "steps": [
+          "tur-bazaar",
+          "tur-lighthouse",
+          "tur-spices",
+          "tur-rescue-ship"
+        ],
+        "won": true
+      }
+    },
+    {
+      "id": "TUR",
+      "size": "huge",
+      "houses": 17,
+      "entrances": 10,
+      "bridges": 0,
+      "footings": 4,
+      "roadSamples": 5097,
+      "roadMeters": 2221,
+      "guards": 5,
+      "closestMission": 11.696373307306722,
+      "campaign": {
+        "meters": 2734,
+        "guidedLegs": 14,
+        "blank": 0,
+        "steps": [
+          "tur-bazaar",
+          "tur-lighthouse",
+          "tur-spices",
+          "tur-rescue-ship"
+        ],
+        "won": true
+      }
+    },
+    {
+      "id": "SWE",
+      "size": "small",
+      "houses": 16,
+      "entrances": 9,
+      "bridges": 1,
+      "footings": 3,
+      "roadSamples": 1755,
+      "roadMeters": 754,
+      "guards": 5,
+      "closestMission": 11.785880056620384,
+      "campaign": {
+        "meters": 602,
+        "guidedLegs": 10,
+        "blank": 0,
+        "steps": [
+          "swe-longhouse",
+          "swe-aurora",
+          "swe-jarl"
+        ],
+        "won": true
+      }
+    },
+    {
+      "id": "SWE",
+      "size": "standard",
+      "houses": 16,
+      "entrances": 9,
+      "bridges": 1,
+      "footings": 3,
+      "roadSamples": 2614,
+      "roadMeters": 1130,
+      "guards": 5,
+      "closestMission": 10.992524542676604,
+      "campaign": {
+        "meters": 896,
+        "guidedLegs": 10,
+        "blank": 0,
+        "steps": [
+          "swe-longhouse",
+          "swe-aurora",
+          "swe-jarl"
+        ],
+        "won": true
+      }
+    },
+    {
+      "id": "SWE",
+      "size": "large",
+      "houses": 16,
+      "entrances": 9,
+      "bridges": 1,
+      "footings": 3,
+      "roadSamples": 3296,
+      "roadMeters": 1432,
+      "guards": 5,
+      "closestMission": 10.589546614996873,
+      "campaign": {
+        "meters": 1126,
+        "guidedLegs": 10,
+        "blank": 0,
+        "steps": [
+          "swe-longhouse",
+          "swe-aurora",
+          "swe-jarl"
+        ],
+        "won": true
+      }
+    },
+    {
+      "id": "SWE",
+      "size": "huge",
+      "houses": 16,
+      "entrances": 9,
+      "bridges": 1,
+      "footings": 3,
+      "roadSamples": 4321,
+      "roadMeters": 1884,
+      "guards": 5,
+      "closestMission": 10.425586316651847,
+      "campaign": {
+        "meters": 1482,
+        "guidedLegs": 10,
+        "blank": 0,
+        "steps": [
+          "swe-longhouse",
+          "swe-aurora",
+          "swe-jarl"
+        ],
+        "won": true
+      }
+    },
+    {
+      "id": "EGY",
+      "size": "small",
+      "houses": 16,
+      "entrances": 8,
+      "bridges": 0,
+      "footings": 8,
+      "roadSamples": 1735,
+      "roadMeters": 740,
+      "guards": 4,
+      "closestMission": 25.018973729972853,
+      "campaign": {
+        "meters": 599,
+        "guidedLegs": 5,
+        "blank": 0,
+        "steps": [
+          "egy-seals",
+          "egy-ambush"
+        ],
+        "won": true
+      }
+    },
+    {
+      "id": "EGY",
+      "size": "standard",
+      "houses": 16,
+      "entrances": 8,
+      "bridges": 0,
+      "footings": 8,
+      "roadSamples": 2571,
+      "roadMeters": 1109,
+      "guards": 4,
+      "closestMission": 17.153726638069344,
+      "campaign": {
+        "meters": 722,
+        "guidedLegs": 5,
+        "blank": 0,
+        "steps": [
+          "egy-seals",
+          "egy-ambush"
+        ],
+        "won": true
+      }
+    },
+    {
+      "id": "EGY",
+      "size": "large",
+      "houses": 16,
+      "entrances": 8,
+      "bridges": 0,
+      "footings": 8,
+      "roadSamples": 3246,
+      "roadMeters": 1405,
+      "guards": 4,
+      "closestMission": 13.366079897869833,
+      "campaign": {
+        "meters": 867,
+        "guidedLegs": 5,
+        "blank": 0,
+        "steps": [
+          "egy-seals",
+          "egy-ambush"
+        ],
+        "won": true
+      }
+    },
+    {
+      "id": "EGY",
+      "size": "huge",
+      "houses": 16,
+      "entrances": 8,
+      "bridges": 0,
+      "footings": 8,
+      "roadSamples": 4252,
+      "roadMeters": 1849,
+      "guards": 4,
+      "closestMission": 16.560109679588127,
+      "campaign": {
+        "meters": 1299,
+        "guidedLegs": 5,
+        "blank": 0,
+        "steps": [
+          "egy-seals",
+          "egy-ambush"
+        ],
+        "won": true
+      }
+    },
+    {
+      "id": "JPN",
+      "size": "small",
+      "houses": 17,
+      "entrances": 10,
+      "bridges": 3,
+      "footings": 6,
+      "roadSamples": 2115,
+      "roadMeters": 907,
+      "guards": 4,
+      "closestMission": 13.070940464617992,
+      "campaign": {
+        "meters": 699,
+        "guidedLegs": 11,
+        "blank": 0,
+        "steps": [
+          "jpn-teahouse",
+          "jpn-lanterns",
+          "jpn-dojo"
+        ],
+        "won": true
+      }
+    },
+    {
+      "id": "JPN",
+      "size": "standard",
+      "houses": 17,
+      "entrances": 10,
+      "bridges": 3,
+      "footings": 6,
+      "roadSamples": 3147,
+      "roadMeters": 1360,
+      "guards": 4,
+      "closestMission": 15.01822729263475,
+      "campaign": {
+        "meters": 1041,
+        "guidedLegs": 11,
+        "blank": 0,
+        "steps": [
+          "jpn-teahouse",
+          "jpn-lanterns",
+          "jpn-dojo"
+        ],
+        "won": true
+      }
+    },
+    {
+      "id": "JPN",
+      "size": "large",
+      "houses": 17,
+      "entrances": 10,
+      "bridges": 3,
+      "footings": 6,
+      "roadSamples": 3971,
+      "roadMeters": 1723,
+      "guards": 4,
+      "closestMission": 16.324800991756216,
+      "campaign": {
+        "meters": 1354,
+        "guidedLegs": 11,
+        "blank": 0,
+        "steps": [
+          "jpn-teahouse",
+          "jpn-lanterns",
+          "jpn-dojo"
+        ],
+        "won": true
+      }
+    },
+    {
+      "id": "JPN",
+      "size": "huge",
+      "houses": 17,
+      "entrances": 10,
+      "bridges": 3,
+      "footings": 6,
+      "roadSamples": 5209,
+      "roadMeters": 2267,
+      "guards": 4,
+      "closestMission": 20.50984351733278,
+      "campaign": {
+        "meters": 1799,
+        "guidedLegs": 11,
+        "blank": 0,
+        "steps": [
+          "jpn-teahouse",
+          "jpn-lanterns",
+          "jpn-dojo"
+        ],
+        "won": true
+      }
+    },
+    {
+      "id": "CHN",
+      "size": "small",
+      "houses": 16,
+      "entrances": 9,
+      "bridges": 0,
+      "footings": 7,
+      "roadSamples": 2094,
+      "roadMeters": 896,
+      "guards": 3,
+      "closestMission": 29.46302368183505,
+      "campaign": {
+        "meters": 375,
+        "guidedLegs": 7,
+        "blank": 0,
+        "steps": [
+          "chn-scrolls",
+          "chn-beacon",
+          "chn-pit"
+        ],
+        "won": true
+      },
+      "ridge": {
+        "meters": 513,
+        "guidedLegs": 9,
+        "blank": 0,
+        "steps": [
+          "chn-scrolls",
+          "chn-beacon",
+          "chn-pit"
+        ],
+        "won": true
+      }
+    },
+    {
+      "id": "CHN",
+      "size": "standard",
+      "houses": 16,
+      "entrances": 9,
+      "bridges": 0,
+      "footings": 7,
+      "roadSamples": 3119,
+      "roadMeters": 1347,
+      "guards": 3,
+      "closestMission": 14.961377004732,
+      "campaign": {
+        "meters": 632,
+        "guidedLegs": 7,
+        "blank": 0,
+        "steps": [
+          "chn-scrolls",
+          "chn-beacon",
+          "chn-pit"
+        ],
+        "won": true
+      },
+      "ridge": {
+        "meters": 708,
+        "guidedLegs": 9,
+        "blank": 0,
+        "steps": [
+          "chn-scrolls",
+          "chn-beacon",
+          "chn-pit"
+        ],
+        "won": true
+      }
+    },
+    {
+      "id": "CHN",
+      "size": "large",
+      "houses": 16,
+      "entrances": 9,
+      "bridges": 0,
+      "footings": 7,
+      "roadSamples": 3953,
+      "roadMeters": 1714,
+      "guards": 3,
+      "closestMission": 16.964928495414522,
+      "campaign": {
+        "meters": 816,
+        "guidedLegs": 7,
+        "blank": 0,
+        "steps": [
+          "chn-scrolls",
+          "chn-beacon",
+          "chn-pit"
+        ],
+        "won": true
+      },
+      "ridge": {
+        "meters": 1037,
+        "guidedLegs": 9,
+        "blank": 0,
+        "steps": [
+          "chn-scrolls",
+          "chn-beacon",
+          "chn-pit"
+        ],
+        "won": true
+      }
+    },
+    {
+      "id": "CHN",
+      "size": "huge",
+      "houses": 16,
+      "entrances": 9,
+      "bridges": 0,
+      "footings": 7,
+      "roadSamples": 5206,
+      "roadMeters": 2267,
+      "guards": 3,
+      "closestMission": 25.408807948464514,
+      "campaign": {
+        "meters": 1223,
+        "guidedLegs": 7,
+        "blank": 0,
+        "steps": [
+          "chn-scrolls",
+          "chn-beacon",
+          "chn-pit"
+        ],
+        "won": true
+      },
+      "ridge": {
+        "meters": 1357,
+        "guidedLegs": 9,
+        "blank": 0,
+        "steps": [
+          "chn-scrolls",
+          "chn-beacon",
+          "chn-pit"
+        ],
+        "won": true
+      }
+    }
+  ]
+}

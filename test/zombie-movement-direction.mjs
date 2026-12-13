@@ -29,7 +29,10 @@ try {
   if (!movement.result.every((z) => z.moving && Math.abs(z.yaw) < 0.2)) {
     throw new Error(`зомбі не дивляться на гравця під час руху: ${JSON.stringify(movement.result)}`);
   }
-  if (movement.stopped.moving || movement.stopped.anim !== 'idle' || Math.abs(movement.stopped.yaw || 0) > 0.2) {
+  // dampAngle може збігатися як до 0, так і до 2π залежно від повороту при спавні.
+  const yaw = movement.stopped.yaw;
+  if (movement.stopped.moving || movement.stopped.anim !== 'idle' || !Number.isFinite(yaw)
+      || Math.abs(Math.atan2(Math.sin(yaw), Math.cos(yaw))) > 0.2) {
     throw new Error(`заблокований зомбі втрачає ціль: ${JSON.stringify(movement.stopped)}`);
   }
 
@@ -57,6 +60,79 @@ try {
   });
   if (!(recovery.z < -1 && recovery.distance < 5 && recovery.facing > 0.9)) {
     throw new Error(`зомбі не обійшов перешкоду: ${JSON.stringify(recovery)}`);
+  }
+
+  const paths = await page.evaluate(() => {
+    const level = window.__game.level, Z = level.zombies, w = level.world;
+    Z.clearAllPuppets();
+    const lanes = [];
+    for (const free of [-1, 0, 1]) {
+      const runner = Z.spawn('runner', 6, 166);
+      runner.state = 'chase';
+      runner.flankLane = free === 0 ? 1 : 0;
+      for (const lane of [-1, 0, 1]) {
+        if (lane !== free) Z.spawn('walker', 6 + lane * 1.8, 162);
+      }
+      Z._buildSepGrid();
+      Z._moveAndAnimateZombie(runner, 0.05, 12, 0, -12, { x: 6, y: runner.y, z: 154 });
+      lanes.push({ free, selected: runner.flankLane, direction: Math.sign(runner.x - 6) });
+      Z.clearAllPuppets();
+    }
+
+    // Справжні колайдери, 20 різних підходів до кожного прорізу.
+    const door = w.barnDoorCollider;
+    const blocked = w.collide(door.x, door.z - 0.2, 0.4);
+    const closed = w.colliders.includes(door) && blocked.z < door.z - 1;
+    w.openBarn();
+    w.update(1, level.player.pos);
+    const open = !w.colliders.includes(door) && w.barnDoors.every(d => d.open >= 1);
+    const house = w.map.houses.find(h => h.enterable);
+    const floor = w.floors.find(f => f.x === house.x && f.z === house.z && !f.slope);
+    const c = Math.cos(floor.ry), s = Math.sin(floor.ry);
+    const front = -(floor.d - 0.5) / 2;
+    const x = floor.x + 0.9 * c + front * s, z = floor.z - 0.9 * s + front * c;
+    const trials = (x, z, c, s, obstacle, rear = false) => {
+      let success = 0, maxStall = 0;
+      const prop = { x: x - 3.2 * s, z: z - 3.2 * c, r: 0.74 };
+      if (obstacle) { w.colliders.push(prop); w._buildGrid(); }
+      for (let i = 0; i < 20; i++) {
+        const offset = i === 10 ? 0 : (i - 9.5) * 0.34;
+        const start = rear ? 8.5 : -6.5;
+        const actor = Z.spawn(i % 2 ? 'walker' : 'runner', x + start * s + offset * c, z + start * c - offset * s);
+        actor.state = 'chase';
+        actor.aggroed = true;
+        Z._buildSepGrid();
+        // Ціль зміщена від осі дверей. З тилу треба обійти обидва кути будинку.
+        const goal = { x: x + 2.4 * s - 1.4 * c, y: actor.y, z: z + 2.4 * c + 1.4 * s };
+        let stalled = 0, longest = 0;
+        for (let j = 0; j < 200; j++) {
+          const dx = goal.x - actor.x, dz = goal.z - actor.z;
+          Z._moveAndAnimateZombie(actor, 0.05, Math.hypot(dx, dz), dx, dz, goal);
+          stalled = actor._netMoving ? 0 : stalled + 0.05;
+          longest = Math.max(longest, stalled);
+          const depth = (actor.x - x) * s + (actor.z - z) * c;
+          if (depth > 0.6 && Math.hypot(actor.x - goal.x, actor.z - goal.z) < 0.7) {
+            if (longest <= 2) success++;
+            break;
+          }
+        }
+        maxStall = Math.max(maxStall, longest);
+        Z.clearAllPuppets();
+      }
+      if (obstacle) { w.colliders.pop(); w._buildGrid(); }
+      return { success, maxStall };
+    };
+    return { lanes, closed, open, barn: trials(door.x, door.z, 1, 0, false),
+      obstacle: trials(door.x, door.z, 1, 0, true), house: trials(x, z, c, s, false),
+      rearBarn: trials(door.x, door.z, 1, 0, false, true), rearHouse: trials(x, z, c, s, false, true) };
+  });
+  console.log('Рух крізь двері та вибір підходу', paths);
+  if (!paths.lanes.every(v => v.free === v.selected && v.free === v.direction)) {
+    throw new Error('Бігун не вибрав вільний підхід');
+  }
+  const checks = [paths.barn, paths.obstacle, paths.house, paths.rearBarn, paths.rearHouse];
+  if (!paths.closed || !paths.open || checks.some(t => t.success < 19 || t.maxStall > 2)) {
+    throw new Error('Потрібні принаймні 19 проходів з 20 без застрягання довше двох секунд');
   }
 
   await page.evaluate(() => { window.__game.endLevel(); window.__game.startLevel('POL'); });

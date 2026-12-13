@@ -27,7 +27,7 @@ export async function ensureWebServer({ port = ENV_PORT || 8741, quiet = true } 
 
   if (await ready()) return { base, close() {} };
 
-  const server = spawn('python3', ['-m', 'http.server', String(port)], {
+  const server = spawn('python3', ['test/_serve.py', String(port)], {
     stdio: quiet ? 'ignore' : 'inherit',
   });
   let closed = false;

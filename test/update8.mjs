@@ -89,15 +89,27 @@ const climb = await page.evaluate(async (SLOW) => {
     down: (code) => code === 'KeyW',
     pressed: (code) => code === 'Space' && p.onGround,
   };
-  // headless-кадри бувають рідкі — стрибаємо до результату, а не рівно 10 разів
-  let y1 = y0;
-  for (let i = 0; i < 260 * SLOW && y1 < y0 + 3.6; i++) {
-    p.update(0.05, input, true);
-    y1 = p.pos.y;
+  // Перед героєм тепер справжня брама. Стрибок не дозволяє
+  // пройти крізь зачинену плиту, навіть над нижнім уступом.
+  let stop=Infinity;
+  for(let i=0;i<60;i++){
+    p.update(.05,input,true);
+    stop=Math.min(stop,p.pos.z);
   }
-  return { y0, y1 };
+  g.test.teleport(82.8,-110);
+  p.yaw=Math.PI/2;
+  p.vel.set(0,0,0);
+  p.onGround=true;
+  const base=g.level.world.groundH(62,-110);
+  let summit=0;
+  for(let i=0;i<260*SLOW&&summit<16.21;i++){
+    p.update(.05,input,true);
+    if(p.onGround)summit=Math.max(summit,p.pos.y-base);
+  }
+  return {stop,summit,y0};
 }, SLOW);
-check(climb.y1 > climb.y0 + 3.5, `на піраміду можна вилізти стрибками (y +${(climb.y1 - climb.y0).toFixed(1)}м)`);
+check(climb.stop>=-92.21&&climb.stop< -90.5, 'крізь зачинену браму не пройти',JSON.stringify(climb));
+check(climb.summit>16.21, 'підйом з боку всіх 13 уступів до вершини',JSON.stringify(climb));
 
 // 🧻 мумія: спавн, статистика, вигляд
 const mummy = await page.evaluate(() => {
@@ -176,11 +188,18 @@ await page.waitForFunction(() => window.__game && window.__game.state === 'globe
 // свідомо веде в рекомендовану операцію порятунку (`src/globe.js:110`, це закріплено в
 // `test/globe-front.mjs`), а не в наступну країну CAMPAIGN_ORDER. Раніше перевірка ловила
 // маяк у вузьке вікно до першого `globe.update()` і зеленіла випадково.
-const order = await page.evaluate(() => {
+const order = await page.evaluate(async () => {
+  const {seasonState,claimSeasonStep}=await import('/src/season.js');
   const g = window.__game;
   const saved = g.save.liberated;
   const tip = (ids) => {
     g.save.liberated = Object.fromEntries(ids.map((id) => [id, true]));
+    // Невидані призи тижня мають пріоритет. Спочатку забираємо
+    // кожен доступний приз через звичайний механізм сезону.
+    const week=g._weekIndex();
+    for(const step of seasonState(g.save,week).steps){
+      if(step.done&&!step.claimed&&!claimSeasonStep(g.save,week,step.id))throw Error(step.id);
+    }
     return g._nextActionInfo().text;
   };
   const out = {

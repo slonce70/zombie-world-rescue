@@ -435,9 +435,6 @@ export class Player {
       input.consumeMouse();
     }
 
-    // --- 🐣 Режим Малюк: лише м'яка допомога з прицілом (тільки тач, не ламає десктоп) ---
-    if (allowControl) this._kidAimAssist(dt, input);
-
     // --- рух ---
     let mx = 0, mz = 0;
     if (allowControl) {
@@ -455,6 +452,9 @@ export class Player {
     this._updateMoonLifeSupport(dt);
 
     const moving = (Math.abs(mx) > 0.05 || Math.abs(mz) > 0.05);
+    // Джойстик «вперед» веде прямо. Інакше під час звичайної ходьби
+    // автоматичний поворот камери тягне в одвірок замість проходу.
+    if(allowControl&&(!moving||input.mouseDown||input.justClicked))this._kidAimAssist(dt,input);
     const sprint = !this.riding && moving && (input.down('ShiftLeft') || input.down('ShiftRight') || input.touchSprint);
     this._updateLocomotion(dt, moving, sprint, mx, mz);
     this._updateGravityCollide(dt, input, allowControl);
@@ -664,9 +664,9 @@ export class Player {
     // 🏔️ чесні схили: пішки у відвісну кручу не зайти (стрибком на уступ — можна).
     // Межа ~55°; перевіряємо лише на картах із великим рельєфом
     if (world._terrainMod && this.onGround && !this.inCastleDungeon) {
-      const gh0 = world.groundH(preSlopeX, preSlopeZ);
+      const gh0 = world.walkH(preSlopeX, preSlopeZ);
       const allow = (ax, az) =>
-        world.groundH(ax, az) - gh0 <= Math.hypot(ax - preSlopeX, az - preSlopeZ) * 1.45 + 0.3;
+        world.walkH(ax, az) - gh0 <= Math.hypot(ax - preSlopeX, az - preSlopeZ) * 1.45 + 0.3;
       if (!allow(this.pos.x, this.pos.z)) {
         if (allow(this.pos.x, preSlopeZ)) this.pos.z = preSlopeZ;
         else if (allow(preSlopeX, this.pos.z)) this.pos.x = preSlopeX;
@@ -703,7 +703,7 @@ export class Player {
     const supportH = this.inCastleDungeon && dungeonH !== null && dungeonH !== undefined
       ? dungeonH
       : surfaceH;
-    const gh = Math.max(supportH, world.floorAt(this.pos.x, this.pos.z, this.pos.y));
+    const gh = this.inCastleDungeon ? supportH : Math.max(supportH, world.floorAt(this.pos.x, this.pos.z, this.pos.y));
     if (this.pos.y <= gh) {
       // 🦶 приземлення з падіння: короткий squash (провал камери в 1-й особі / сплюск тіла в 3-й)
       if (!this.onGround && this.vel.y < -4) this.landDip = 1;
@@ -715,7 +715,7 @@ export class Player {
       this.onGround = false;
     }
     const preX = this.pos.x, preZ = this.pos.z;
-    const solved = world.collide(this.pos.x, this.pos.z, 0.45, this.pos.y);
+    const solved = world.collide(this.pos.x, this.pos.z, 0.45, this.pos.y, this.inCastleDungeon);
     this.pos.x = solved.x;
     this.pos.z = solved.z;
     if (this.inCastleDungeon && dungeon
@@ -869,15 +869,14 @@ export class Player {
       const dLen = Math.hypot(ddx, ddy, ddz);
       this._camO.set(pivotX, pivotY, pivotZ);
       this._camD.set(ddx / dLen, ddy / dLen, ddz / dLen);
-      const blockT = this.world.shotBlockDist(this._camO, this._camD, dLen + 0.3);
+      const blockT = this.world.shotBlockDist(this._camO, this._camD, dLen + 0.3, this.inCastleDungeon);
       if (blockT < dLen) {
         const t = Math.max(0.6, blockT - 0.35);
         cx = pivotX + this._camD.x * t;
         cy = pivotY + this._camD.y * t;
         cz = pivotZ + this._camD.z * t;
       }
-      const minY = this.world.groundH(cx, cz) + 0.35;
-      if (cy < minY) cy = minY;
+      if(!this.inCastleDungeon)cy=Math.max(cy,this.world.groundH(cx,cz)+.35);
       if (!this._camInit) {
         this._camPos.set(cx, cy, cz);
         this._camInit = true;
@@ -885,6 +884,17 @@ export class Player {
         this._camPos.x = damp(this._camPos.x, cx, 22, dt);
         this._camPos.y = damp(this._camPos.y, cy, 22, dt);
         this._camPos.z = damp(this._camPos.z, cz, 22, dt);
+      }
+      // Перевіряємо після згладжування. У вузькому повороті опора
+      // камери над плечем вже може бути за стіною. Центр героя лишається всередині.
+      if(this.inCastleDungeon){
+        const d=this.world.castleDungeon,q=this._camPos;
+        for(let i=0;i<8 && d.floorHeightAt(q.x,q.z)==null;i++){
+          q.x=(q.x+this.pos.x)*.5;q.z=(q.z+this.pos.z)*.5;
+        }
+        if(d.floorHeightAt(q.x,q.z)==null){q.x=this.pos.x;q.z=this.pos.z}
+        const floor=d.floorHeightAt(q.x,q.z);
+        q.y=Math.min(floor+5.176,Math.max(floor+.352,q.y));
       }
       cam.position.copy(this._camPos);
       cam.rotation.set(this.pitch, this.yaw, 0);
@@ -904,6 +914,8 @@ export class Player {
       // 🦶 squash приземлення: через anim.extSquash — сам масштаб виставляє updateRig
       // (він щокадру пише body.scale для squash-and-stretch, пряме scale.y тут би затерлось)
       this.rig.anim.extSquash = 1 - this.landDip * 0.08;
+      this.rig.anim.grounded = this.onGround;
+      this.rig.anim.verticalSpeed = this.vel.y;
       if (this.riding) {
         // 🛴 стоїть на дошці, руки на кермі, нахил у поворот
         this.rig.group.rotation.y = this.yaw;
@@ -920,8 +932,10 @@ export class Player {
         setAnim(this.rig, 'dance');
       } else {
         this.rig.group.rotation.y = this.yaw;
-        setAnim(this.rig, 'aim');
-        this.rig.anim.speed = hSpeed;
+        const ferry=this.level.ferryRide,flight=this.level.balloonRide;
+        const seated=(ferry||flight)&&((ferry?.riderMask|flight?.riders)&(1<<(this.level.net?.myPid?.()||1)));
+        setAnim(this.rig,seated&&this.shootCd<=0?'idle':'aim');
+        this.rig.anim.speed=seated?0:hSpeed;
         this.rig.anim.aimPitch = this.pitch;
       }
       updateRig(this.rig, dt);

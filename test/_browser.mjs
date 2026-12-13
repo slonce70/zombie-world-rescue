@@ -3,6 +3,13 @@ import { chromium } from 'playwright';
 import { ensureWebServer } from './_server.mjs';
 import { spawnRelay } from './_relay.mjs';
 
+// Для локального виміру на GPU окремо від CI зі SwiftShader.
+export function browserLaunch(launch) {
+  if (process.env.ZR_GPU !== '1' || launch.channel) return chromium.launch(launch);
+  const args = (launch.args || []).filter(arg => !arg.includes('swiftshader'));
+  return chromium.launch({ ...launch, channel: 'chrome', args: [...args, '--enable-gpu'] });
+}
+
 export async function openBrowserTest({
   viewport = { width: 1280, height: 800 },
   launch = { args: ['--use-angle=swiftshader'] },
@@ -13,15 +20,20 @@ export async function openBrowserTest({
   pageErrorPrefix = 'PAGEERROR: ',
 } = {}) {
   const { base: BASE, close: closeServer } = await ensureWebServer(server);
-  const browser = await chromium.launch(launch);
+  const browser = await browserLaunch(launch);
   const ctx = await browser.newContext({ viewport, ...context });
   const page = await ctx.newPage();
   const errors = [];
   if (captureErrors && captureConsole) page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
   if (captureErrors) page.on('pageerror', (e) => errors.push(`${pageErrorPrefix}${e.message}`));
   const closeTest = async () => {
-    await browser.close();
-    closeServer();
+    try {
+      // На Chrome/Metal закриваємо сторінки перед завершенням браузера.
+      await ctx.close();
+    } finally {
+      closeServer();
+      await browser.close();
+    }
   };
   return { BASE, browser, ctx, page, errors, closeTest };
 }
@@ -35,7 +47,7 @@ export async function openCoopTest({
 } = {}) {
   const { base: BASE, close: closeServer } = await ensureWebServer(server);
   const relay = await spawnRelay(relayPort);
-  const [browserA, browserB] = await Promise.all([chromium.launch(launch), chromium.launch(launch)]);
+  const [browserA, browserB] = await Promise.all([browserLaunch(launch), browserLaunch(launch)]);
   const [ctxA, ctxB] = await Promise.all([browserA.newContext(context), browserB.newContext(context)]);
   const [A, B] = await Promise.all([ctxA.newPage(), ctxB.newPage()]);
   const errors = [];
@@ -44,9 +56,10 @@ export async function openCoopTest({
     page.on('pageerror', (e) => errors.push(e.message));
   }
   const closeTest = async () => {
-    await Promise.allSettled([browserA.close(), browserB.close()]);
+    await Promise.allSettled([ctxA.close(), ctxB.close()]);
     relay.kill();
     closeServer();
+    await Promise.allSettled([browserA.close(), browserB.close()]);
   };
   return { BASE, RELAY: `ws://localhost:${relayPort}`, A, B, errors, closeTest };
 }

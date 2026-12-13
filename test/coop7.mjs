@@ -2,7 +2,7 @@
 // чип кода кімнати в HUD, вхід ТРЕТЬОГО гравця зі списку кімнат прямо в гру,
 // будь-яка країна у кооп-лобі після України.
 import { setTimeout as sleep } from 'node:timers/promises';
-import { chromium } from 'playwright';
+import { browserLaunch } from './_browser.mjs';
 import { spawn } from 'child_process';
 import { mkdirSync } from 'fs';
 import { ensureWebServer } from './_server.mjs';
@@ -29,8 +29,8 @@ const LAUNCH = {
   args: ['--use-angle=swiftshader', '--disable-background-timer-throttling',
     '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding'],
 };
-const browserA = await chromium.launch(LAUNCH);
-const browserB = await chromium.launch(LAUNCH);
+const browserA = await browserLaunch(LAUNCH);
+const browserB = await browserLaunch(LAUNCH);
 let browserC = null;
 let C = null;
 const A = await (await browserA.newContext({ viewport: { width: 1280, height: 800 } })).newPage();

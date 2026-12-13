@@ -81,66 +81,71 @@ export function getBakedMat() {
   return bakedMat;
 }
 
-// Обходить групу, запікає трансформи+кольори в плоскі буфери (position/normal/color),
-// і за потреби добудовує outline-оболонку в ТИХ САМИХ масивах. Чиста генерація даних,
-// без створення BufferGeometry/Mesh — щоб той самий результат міг лягти і в SkinnedMesh.
-export function bakeGroupGeometry(group, { outline = 0 } = {}) {
+// Вершина зберігається один раз, навіть якщо її ділять шість трикутників.
+// Контур отримує власні вершини з оберненими нормалями та зворотний порядок індексів.
+export function bakeGroupGeometry(group, { outline = 0, geometryFor = null } = {}) {
   const meshes = [];
-  group.traverse((o) => { if (o.isMesh) meshes.push(o); });
-  if (!meshes.length) return null;
-  const geos = [];
-  let total = 0;
-  const mat4 = new THREE.Matrix4();
-  for (const mesh of meshes) {
-    mesh.updateMatrix();
-    mat4.copy(mesh.matrix);
-    let p = mesh.parent;
-    while (p && p !== group) {
-      p.updateMatrix();
-      mat4.premultiply(p.matrix);
-      p = p.parent;
-    }
-    const g = mesh.geometry.index ? mesh.geometry.toNonIndexed() : mesh.geometry.clone();
-    g.applyMatrix4(mat4);
-    const n = g.attributes.position.count;
-    const cols = new Float32Array(n * 3);
-    const c = mesh.material.color;
-    for (let i = 0; i < n; i++) {
-      cols[i * 3] = c.r; cols[i * 3 + 1] = c.g; cols[i * 3 + 2] = c.b;
-    }
-    g.setAttribute('color', new THREE.BufferAttribute(cols, 3));
-    geos.push(g);
+  let total = 0, corners = 0;
+  group.traverse((o) => {
+    if (!o.isMesh) return;
+    const geo = geometryFor ? geometryFor(o) : o.geometry;
+    if (!geo) return;
+    meshes.push({ mesh: o, geo });
+    const n = geo.attributes.position.count;
     total += n;
-  }
+    corners += geo.index?.count ?? n;
+  });
+  if (!total) return null;
   const copies = outline > 0 ? 2 : 1;
-  const pos = new Float32Array(total * 3 * copies);
-  const nor = new Float32Array(total * 3 * copies);
-  const col = new Float32Array(total * 3 * copies);
-  let off = 0;
-  for (const g of geos) {
-    pos.set(g.attributes.position.array, off * 3);
-    nor.set(g.attributes.normal.array, off * 3);
-    col.set(g.attributes.color.array, off * 3);
-    off += g.attributes.position.count;
-    g.dispose();
-  }
-  if (outline > 0) {
-    const base = total * 3;
-    for (let t = 0; t < total; t += 3) {
-      for (let k = 0; k < 3; k++) {
-        const src = (t + (k === 1 ? 2 : k === 2 ? 1 : 0)) * 3;
-        const dst = base + (t + k) * 3;
-        pos[dst] = pos[src] + nor[src] * outline;
-        pos[dst + 1] = pos[src + 1] + nor[src + 1] * outline;
-        pos[dst + 2] = pos[src + 2] + nor[src + 2] * outline;
-        nor[dst] = -nor[src];
-        nor[dst + 1] = -nor[src + 1];
-        nor[dst + 2] = -nor[src + 2];
-        col[dst] = 0.045; col[dst + 1] = 0.045; col[dst + 2] = 0.06;
+  const count = total * copies;
+  const Index = count >= 65535 ? Uint32Array : Uint16Array;
+  const index = new Index(corners * copies);
+  const position = new Float32Array(count * 3);
+  const normal = new Float32Array(count * 3);
+  const color = new Float32Array(count * 3);
+  const mat = new THREE.Matrix4(), normalMat = new THREE.Matrix3();
+  const pos = new THREE.Vector3(), nor = new THREE.Vector3();
+  let off = 0, cursor = 0;
+  for (const { mesh, geo } of meshes) {
+    mat.identity();
+    for (let p = mesh; p && p !== group; p = p.parent) {
+      p.updateMatrix();
+      mat.premultiply(p.matrix);
+    }
+    normalMat.getNormalMatrix(mat);
+    const attr = geo.attributes;
+    const tint = mesh.material.vertexColors && attr.color;
+    const n = attr.position.count;
+    const edge = outline * (mesh.userData.outlineScale ?? 1);
+    for (let i = 0; i < n; i++) {
+      const dst = (off + i) * 3;
+      pos.fromBufferAttribute(attr.position, i).applyMatrix4(mat).toArray(position, dst);
+      nor.fromBufferAttribute(attr.normal, i).applyNormalMatrix(normalMat).toArray(normal, dst);
+      mesh.material.color.toArray(color, dst);
+      if (tint) {
+        color[dst] *= tint.getX(i);
+        color[dst+1] *= tint.getY(i);
+        color[dst+2] *= tint.getZ(i);
+      }
+      if (outline > 0) {
+        const outer = dst + total * 3;
+        pos.addScaledVector(nor, edge).toArray(position, outer);
+        nor.negate().toArray(normal, outer);
+        color[outer] = 0.045; color[outer + 1] = 0.045; color[outer + 2] = 0.06;
       }
     }
+    const end = geo.index?.count ?? n;
+    for (let j = 0; j < end; j++) index[cursor++] = off + (geo.index ? geo.index.getX(j) : j);
+    off += n;
   }
-  return { position: pos, normal: nor, color: col, count: total * copies };
+  if (outline > 0) {
+    for (let i = 0; i < corners; i += 3) {
+      index[corners + i] = total + index[i];
+      index[corners + i + 1] = total + index[i + 2];
+      index[corners + i + 2] = total + index[i + 1];
+    }
+  }
+  return { position, normal, color, index, count };
 }
 
 export function bakeGroupMeshes(group, { castShadow = false, receiveShadow = false, outline = 0 } = {}) {
@@ -149,6 +154,7 @@ export function bakeGroupMeshes(group, { castShadow = false, receiveShadow = fal
   if (!meshes.length) return null;
   const bakedData = bakeGroupGeometry(group, { outline });
   const mg = new THREE.BufferGeometry();
+  mg.setIndex(new THREE.BufferAttribute(bakedData.index, 1));
   mg.setAttribute('position', new THREE.BufferAttribute(bakedData.position, 3));
   mg.setAttribute('normal', new THREE.BufferAttribute(bakedData.normal, 3));
   mg.setAttribute('color', new THREE.BufferAttribute(bakedData.color, 3));

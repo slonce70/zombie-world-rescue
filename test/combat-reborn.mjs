@@ -8,7 +8,9 @@ try {
   await page.goto(`${BASE}/?test&fresh&country=UKR`, { waitUntil: 'commit', timeout: 60_000 });
   await page.waitForFunction(() => window.__game?.state === 'level', null, { timeout: 30_000 });
 
-  const result = await page.evaluate(() => {
+  const result = await page.evaluate(async () => {
+    const { HostNet } = await import('/src/net/host.js');
+    const { Zombies } = await import('/src/zombies.js');
     const g = window.__game;
     const level = g.level;
     const Z = level.zombies;
@@ -90,6 +92,54 @@ try {
       flankLane: stuck.flankLane,
     };
 
+    // Волоцюга пам'ятає останній чутний звук, навіть коли джерело зникло.
+    clearZombies();
+    player.pos.set(6, world.groundH(6, 168), 168);
+    player.invisibleT = 30;
+    const listener = Z.spawn('walker', 6, 146);
+    const outside = Z.spawn('walker', 6, 144.9);
+    Z.hearShot(6, 165, 20);
+    const first = listener.state === 'investigate' && outside.state === 'wander';
+    Z.hearShot(6, 158, 15);
+    Z.hearShot(6, 180, 7);
+    const latest = listener.investigateZ;
+    // Понад чотири секунди до точки. Раніше стан скидався посеред дороги.
+    for (let i = 0; i < 145; ++i) Z.update(0.05);
+    const distance = Math.hypot(listener.x - 6, listener.z - 158);
+    for (let i = 0; i < 60; ++i) Z.update(0.05);
+    const noise = { first, latest, distance, finished: listener.state === 'wander' };
+
+    // Поза здорованя має дійсно з'явитися на моделі до першого контакту.
+    clearZombies();
+    player.invisibleT = 0;
+    player.respawnProtect = 0;
+    player.health = player.maxHealth;
+    const tank = Z.spawn('tank', 6, 166.2);
+    tank.aggroed = true;
+    tank.state = 'chase';
+    tank.rig.group.rotation.y = Math.PI;
+    const hp = player.health;
+    let warning = 0, firstHit = null, synced = false;
+    for (let i = 0; i < 32; ++i) {
+      Z.update(0.05);
+      if (tank.telegraph > 0 && tank.rig.parts.armL.rotation.x > 2.2 && tank.rig.parts.armR.rotation.x > 2.2) warning += 0.05;
+      if (i === 4) {
+        const host = Object.assign(Object.create(HostNet.prototype), {
+          level, game: g, remotes: new Map(), seq: 0,
+        });
+        const packet = JSON.parse(JSON.stringify(host.captureState()));
+        const guest = new Zombies({ ...level, mirror: true });
+        const copy = guest.spawnPuppet(...packet.zoms.find(([nid]) => nid === tank.nid));
+        guest.update(0.05);
+        const rejoined = copy.state === tank.state && copy.rig.parts.armL.rotation.x > 2.2;
+        guest.applySnapshot(host._snapshot().z);
+        guest.update(0.05);
+        synced = rejoined && Math.abs(copy.rig.parts.armL.rotation.x - tank.rig.parts.armL.rotation.x) < 0.05;
+        guest.clearAllPuppets();
+      }
+      if (player.health < hp) { firstHit = i * 0.05; break; }
+    }
+    const windup = { warning, firstHit, synced };
     const door = world.destructibles.find((item) => item.type === 'door' && item.collider);
     const colliderBefore = !!door && world.colliders.includes(door.collider);
     const destroyedNow = !!door && world.damageDestructible(door, door.hp);
@@ -101,7 +151,7 @@ try {
       colliderAfter: !!door && world.colliders.includes(door.collider),
     };
 
-    return { shot, floorAttack, recovery, destruction };
+    return { shot, floorAttack, recovery, destruction, noise, windup };
   });
 
   console.log('COMBAT REBORN:', JSON.stringify(result));
@@ -119,6 +169,11 @@ try {
     'двері зареєстровані як руйнівний обʼєкт із колайдером');
   check(result.destruction.destroyedNow && result.destruction.destroyed && !result.destruction.colliderAfter,
     'зруйновані двері одразу прибирають колайдер');
+  check(result.noise.first && result.noise.latest === 158 && result.noise.distance < 1 && result.noise.finished,
+    'волоцюга досліджує останній чутний шум і повертається до блукання');
+  check(result.windup.warning >= 0.5 && result.windup.firstHit >= 0.5 && result.windup.firstHit < 1.5,
+    'здоровань піднімає руки щонайменше за 0,5 с до контакту');
+  check(result.windup.synced, 'гість відновлює попереджувальну позу з повного стану і снапшота');
   check(errors.length === 0, 'без JS-помилок', JSON.stringify(errors));
 } finally {
   await closeTest();

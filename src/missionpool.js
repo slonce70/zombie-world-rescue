@@ -4,7 +4,21 @@
 import * as THREE from 'three';
 import { t, interactKey } from './i18n.js';
 import { makeCivilian, makeGunMesh, updateRig, setAnim, toonMat } from './characters.js';
-import { dampAngle, RNG } from './utils.js';
+import { dampAngle, RNG, disposeObject } from './utils.js';
+import { rescueCue, animateFlight, syncFlight, boarding, awaken, hearth, showRelics, missionItem, makeFlight, relic } from './story/expeditions.js';
+import {launchFerry, bowWave, sail, dockFerry, animatePassengers, sailingTime} from './landscape/ferry.js';
+import {riderPoint} from './landscape/cabin.js';
+import {Rugs} from './story/rugs.js';
+import {freight,chest as treasureChest} from './landscape/cargo.js';
+import {winePress,pressSite,paintStation} from './landscape/cellar.js';
+import { cargoTruck, updateConvoy } from './landscape/europe.js';
+import {manorTarget} from './landscape/interiors.js';
+import {factoryPanels,paintFactory,shutdown} from './story/factory.js';
+import { countryFinale } from './story/finale.js';
+import { countryChallenge } from './story/challenges.js';
+import { startEvacuation, advanceEvacuation } from './story/evacuation.js';
+import { RescueParty, standingHeight, exitRoute, advanceExit } from './story/companions.js';
+import { rescueEntrance } from './story/entrances.js';
 import { livingWorldReward, pickLivingWorldEvent, shouldOfferLivingWorld } from './livingworld.js';
 
 // назви «пристрою для ремонту» за країною — смак без зміни механіки
@@ -171,6 +185,7 @@ export class DynamicMissions {
     const game = level.game;
     this.mirror = !!level.mirror;
     this.objectiveOnly = !!objectiveOnly;
+    this.campaign = !!storyTypes && !objectiveOnly && !game._forceMissionSet && !level.operation && !level.expedition;
     // у коопі гість будує місії з runIndex ХОСТА — щоб набір збігався
     const runIndex = level.runIndex !== undefined
       ? level.runIndex
@@ -262,6 +277,13 @@ export class DynamicMissions {
       const depot = level.country.map.storySites.railDepot;
       slotInfo = { slot: slotInfo.slot, site: depot, beamAt: level.world.trainStartPoint };
     }
+    // Номер слота належить прогресу, а точка дії — фізичній споруді.
+    // Фірмова місія може займати A, тож порятунок іноді отримує інший індекс.
+    if (level.world.art && !train) {
+      if (type === 'rescue') slotInfo = {...slotInfo,site:this.L.rescue,beamAt:{x:this.L.rescue.x,z:this.L.rescue.z-6}};
+      if (type === 'repair') slotInfo = {...slotInfo,site:this.L.tower,beamAt:level.world.repairPoint};
+      if (type === 'clear') slotInfo = {...slotInfo,site:this.L.warehouse,beamAt:level.world.weaponCrate};
+    }
     const m = {
       id: type, type, slotIndex: idx, icon: mt.icon, reward: mt.reward, horde: mt.horde,
       state: 'active', site: slotInfo.site, slot: slotInfo.slot,
@@ -274,6 +296,18 @@ export class DynamicMissions {
         : t('Врятуй людей у хліві');
       m.opened = false;
       m.openedT = -1;
+      // Збірка одягу не має переривати анімацію відкривання дверей.
+      // Окремий генератор дає хосту і гостю однакових персонажів.
+      if (this.campaign && level.world.art && level.countryId !== 'UKR') {
+        m.entrance = rescueEntrance(level,m,this.runIndex);
+        const rng = new RNG(level.country.seed + 319 + this.runIndex);
+        m.residents = this._rescueKinds().map(kind => {
+          const rig = makeCivilian(kind, rng, level.countryId);
+          rig.group.visible = false;
+          level.scene.add(rig.group);
+          return rig;
+        });
+      }
     } else if (type === 'repair') {
       m.train = train;
       m.repairPoint = m.train ? level.world.trainStartPoint : level.world.repairPoint;
@@ -281,9 +315,18 @@ export class DynamicMissions {
       m.progress = 0;
       m.tickT = 0;
       m.waves = [false, false];
+      m.challenge = countryChallenge(level, m, this.runIndex);
+      if (m.challenge) m.title = m.challenge.title;
     } else if (type === 'clear') {
       m.title = t('Зачисть склад зброї');
       m.crateOpenedT = -1;
+      if(this.campaign)m.finale=countryFinale(level,m,this.runIndex);
+      if (this.campaign && level.countryId==='EGY') {
+        const pyramid=level.world.map.landmarkParams.pyramids;
+        m.site={x:pyramid.x,z:pyramid.z+22.34};
+        m.ambush={timer:0,left:10,spawned:0,guards:[],target:m.site};
+        m.title=t('Відбий напад мумій · {n}/10',{n:0});
+      }
     } else if (type === 'collect') {
       m.title = t('Збери 4 ящики припасів');
       m.found = 0;
@@ -333,6 +376,11 @@ export class DynamicMissions {
       m.deliverProgress = 0;
       m.items = this._spawnFetchItems(m, cfg);
       m.dest = this._makeDeliverPoint(m, cfg);
+      if(type==='balloon'&&level.world.balloon)m.flight=makeFlight(level.world);
+      if(type==='bazaar'){
+        const market=level.world.art?.sites.get('grandBazaar');
+        if(market?.lanes)m.rugs=new Rugs(m,market);
+      }
     } else if (type === 'castle') {
       m.phase = 'find';
       m.title = t('Знайди ящик з вибухівкою');
@@ -357,6 +405,7 @@ export class DynamicMissions {
       m.spawnGiantT = 7;
       m.destroyed = false;
       m.barracks = this._makeZombieBarracks(m);
+      factoryPanels(level.world,m);
       m.title = t('Зламай казарму зомбі: {hp}/2500 HP', { hp: m.hp });
     } else if (type === 'shiprescue') {
       this._makeTurkeyRescueShip(m);
@@ -379,8 +428,11 @@ export class DynamicMissions {
   _makeCastleExplosive(m) {
     const level = this.level;
     const stash = level.country.map.sites?.warehouse || level.country.map.storySites?.railDepot;
-    const x = stash ? stash.x + 8 : m.site.x + 70;
-    const z = stash ? stash.z - 8 : m.site.z + 70;
+    // Прохід повз бічну стіну до виходу з депо лишається прямим після
+    // масштабування карти. Будівля і платформа мають сталий розмір.
+    const depot = level.world.art && level.countryId === 'POL';
+    const x = stash ? stash.x + (depot ? 10.688 : 8) : m.site.x + 70;
+    const z = stash ? stash.z - (depot ? 4.27 : 8) : m.site.z + 70;
     const y = level.world.groundH(x, z);
     const group = new THREE.Group();
     const crate = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.9, 1.1), toonMat(0x8a5a32));
@@ -437,6 +489,33 @@ export class DynamicMissions {
         if (Math.hypot(solved.x - x, solved.z - z) < 0.2 && Math.hypot(x, z) < this.L.BOUND - 8) break;
       }
       const g = new THREE.Group();
+      const fire=m.type==='bonfire'&&world.art&&world.map.storySites.bonfires?.[i];
+      if(fire){
+        x=fire.x;z=fire.z;
+        const y=world.groundH(x,z),{base,lamp}=hearth(world,x,z,i);
+        const icon=this._makeIconSprite(cfg.emoji);
+        icon.position.y=2;
+        g.add(icon,base,lamp);
+        g.position.set(x,y,z);
+        level.scene.add(g);
+        points.push({x,z,y,mesh:g,lamp,icon,done:false,progress:0,guardsSpawned:false});
+        continue;
+      }
+      const truck = m.type==='convoy'&&world.map.convoyStops?.[i];
+      if(truck) {
+        x=truck.x; z=truck.z;
+        const {g:vehicle,lamp}=cargoTruck(world,i);
+        const y=world.groundH(x,z),cy=world.groundH(x,z-2.59);
+        const icon=this._makeIconSprite(cfg.emoji);
+        icon.position.y=2;
+        vehicle.position.set(0,cy-y+.031,-2.59);
+        vehicle.rotation.z=Math.atan2(world.groundH(x+2,z-2.59)-world.groundH(x-2,z-2.59),4);
+        g.position.set(x,y,z);
+        g.add(icon,vehicle);
+        level.scene.add(g);
+        points.push({x,z,y,mesh:g,truck:vehicle,lamp,icon,done:false,progress:0,guardsSpawned:false});
+        continue;
+      }
       // тумба-пристрій: постамент + «лампа», що загориться кольором місії
       const base = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.55, 0.9, 10), toonMat(0x77808c));
       base.position.y = 0.45;
@@ -465,25 +544,30 @@ export class DynamicMissions {
     const items = [];
     for (let i = 0; i < cfg.n; i++) {
       let x = m.site.x, z = m.site.z;
-      for (let tries = 0; tries < 25; tries++) {
+      const place=missionItem(world,m.type,i);
+      for (let tries = 0; tries < 80; tries++) {
         const a = rng.next() * Math.PI * 2;
         const r = rng.range(8, 20 + i * 12);
-        x = m.site.x + Math.cos(a) * r;
-        z = m.site.z + Math.sin(a) * r;
+        const offset=tries===0?0:Math.min(11,1+tries*.2);
+        x = (place||m.site).x + Math.cos(a) * (place?offset:r);
+        z = (place||m.site).z + Math.sin(a) * (place?offset:r);
         const solved = world.collide(x, z, 0.8);
-        if (Math.hypot(solved.x - x, solved.z - z) < 0.2 && Math.hypot(x, z) < this.L.BOUND - 8) break;
+        if (Math.hypot(solved.x-x,solved.z-z)<.15 && Math.hypot(x,z)<this.L.BOUND-5
+            &&!world.inWater(x,z)&&!items.some(it=>Math.hypot(it.x-x,it.z-z)<3.15)) break;
       }
       const g = new THREE.Group();
-      const box = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.55, 0.7), toonMat(cfg.color));
-      box.position.y = 0.3;
+      const detailed=place&&relic(world,m.type);
+      const box = detailed || new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.55, 0.7), toonMat(cfg.color));
+      box.position.y = detailed?.012:.3;
       box.castShadow = true;
       const icon = this._makeIconSprite(cfg.emoji, 1.4);
-      icon.position.y = 1.5;
+      icon.position.y = detailed?2.36:1.5;
       g.add(box, icon);
-      const y = world.groundH(x, z);
-      g.position.set(x, y, z);
+      const surface=world.walkH(x,z);
+      const y=Math.max(surface,world.floorAt(x,z,surface,.8));
+      g.position.set(x,y,z);
       level.scene.add(g);
-      items.push({ x, z, y, mesh: g, taken: false });
+      items.push({x,z,y,mesh:g,icon,taken:false});
     }
     return items;
   }
@@ -551,6 +635,8 @@ export class DynamicMissions {
     ];
     for (const tool of m.tools) {
       this.level.scene.remove(tool.mesh);
+      disposeObject(tool.mesh);
+      delete tool.icon;
       tool.mesh = makeGunMesh(tool.kind).group;
       tool.mesh.scale.setScalar(2.1);
       tool.mesh.rotation.set(-0.35, tool.kind === 'axe' ? 0.6 : -0.6, 0.15);
@@ -576,6 +662,9 @@ export class DynamicMissions {
     m.points = [...m.woodNodes, ...m.stoneNodes, ...m.ironNodes];
     for (const p of m.points) {
       this.level.scene.remove(p.mesh);
+      disposeObject(p.mesh);
+      delete p.icon;
+      delete p.lamp;
       p.mesh = this._makeResourceMesh(p.kind);
       p.mesh.position.set(p.x, p.y, p.z);
       this.level.scene.add(p.mesh);
@@ -593,6 +682,46 @@ export class DynamicMissions {
     m.dest.icon.position.set(m.dest.x, m.dest.y + 3.2, m.dest.z);
     m.dest.ring.visible = false;
     m.dest.icon.visible = false;
+  }
+
+  prepareVillage() {
+    const m = this.get('rebuild');
+    const { world, game, mirror } = this.level;
+    // Залишаємо площу, криницю та головну дорогу вільними для евакуації.
+    const scale = this.L.BOUND / 200;
+    const x = -32 * scale, z = 12 * scale;
+    m.buildingAt = { x, z, y: world.groundH(x, z) };
+    m.dest.x = x;
+    m.dest.z = z + 13;
+    m.dest.y = world.groundH(x, m.dest.z);
+    m.dest.ring.position.set(x, m.dest.y + 0.25, m.dest.z);
+    m.dest.icon.position.set(x, m.dest.y + 3.2, m.dest.z);
+    // На повторі центр вже стоїть. Не ховаємо ресурс у стіні чи під
+    // сусіднім деревом. Генеруємо однаково до застосування рівня поселення
+    // хоста, навіть коли локальне поселення гостя ще не відбудоване.
+    const placed = [];
+    const rng = new RNG(this.level.country.seed + this.runIndex + 709);
+    const fits = (px, pz) => {
+      if (Math.abs(px - x) < 16 && Math.abs(pz - z) < 9) return false;
+      if (placed.some(p => Math.hypot(p.x - px, p.z - pz) < 3.2)) return false;
+      const pos = world.collide(px, pz, 1);
+      return Math.hypot(pos.x - px, pos.z - pz) < 0.1 && !world.inWater(px, pz);
+    };
+    for (const item of [...m.tools, ...m.points]) {
+      if (!fits(item.x, item.z)) {
+        for (let i = 0; i < 80; i++) {
+          const a = rng.range(0, Math.PI * 2), r = rng.range(10, 28);
+          const px = Math.cos(a) * r, pz = Math.sin(a) * r;
+          if (!fits(px, pz)) continue;
+          const dy = item.mesh.position.y - item.y;
+          item.x = px; item.z = pz; item.y = world.groundH(px, pz);
+          item.mesh.position.set(px, item.y + dy, pz);
+          break;
+        }
+      }
+      placed.push(item);
+    }
+    if (!mirror && game.save.settlement?.level > 0) m.rebuilt = this._makeCityCenter(m);
   }
 
   _spawnVillageClearZombies(m) {
@@ -660,10 +789,14 @@ export class DynamicMissions {
     return g;
   }
 
-  _makeCityCenter(m) {
+  _makeCityCenter(m, visualTier = this.level.game.save.settlement?.level) {
     const level = this.level;
+    if (m.rebuilt) {
+      level.scene.remove(m.rebuilt);
+      disposeObject(m.rebuilt);
+    }
     const g = new THREE.Group();
-    const tier = Math.max(1, Math.min(3, level.game.save.settlement?.level | 0));
+    const tier = Math.max(1, Math.min(3, visualTier | 0));
     g.userData.settlementTier = tier;
     const wallM = toonMat(0xe4d4b7);
     const roofM = toonMat(0x376fa8);
@@ -737,8 +870,11 @@ export class DynamicMissions {
     g.position.set(m.buildingAt.x, m.buildingAt.y, m.buildingAt.z);
     g.traverse((o) => { if (o.isMesh) o.castShadow = true; });
     level.scene.add(g);
-    level.world.colliders.push({ x: m.buildingAt.x, z: m.buildingAt.z, r: 9, top: m.buildingAt.y + 14 });
-    level.world._buildGrid();
+    if (!m.centerCollider) {
+      m.centerCollider = { x: m.buildingAt.x, z: m.buildingAt.z, r: 9, top: m.buildingAt.y + 14 };
+      level.world.colliders.push(m.centerCollider);
+      level.world._buildGrid();
+    }
     return g;
   }
 
@@ -820,34 +956,46 @@ export class DynamicMissions {
     const rng = new RNG(level.country.seed + 777 + this.runIndex);
     const nests = [];
     for (let i = 0; i < 3; i++) {
-      let x = m.site.x, z = m.site.z;
-      for (let tries = 0; tries < 25; tries++) {
-        const a = rng.next() * Math.PI * 2;
-        const r = rng.range(5, 12 + i * 10);
-        x = m.site.x + Math.cos(a) * r;
-        z = m.site.z + Math.sin(a) * r;
-        const solved = level.world.collide(x, z, 1.2);
-        if (Math.hypot(solved.x - x, solved.z - z) < 0.2 && Math.hypot(x, z) < this.L.BOUND - 8) break;
+      const press=m.type==='bases'&&level.world.art?.id==='FRA';
+      let x=m.site.x,z=m.site.z;
+      if(press){
+        ({x,z}=pressSite(level.world,i));
+      }else{
+        for (let tries = 0; tries < 25; tries++) {
+          const a = rng.next() * Math.PI * 2;
+          const r = rng.range(5, 12 + i * 10);
+          x = m.site.x + Math.cos(a) * r;
+          z = m.site.z + Math.sin(a) * r;
+          const solved = level.world.collide(x, z, 1.2);
+          if (Math.hypot(solved.x - x, solved.z - z) < 0.2 && Math.hypot(x, z) < this.L.BOUND - 8) break;
+        }
       }
       const g = new THREE.Group();
-      const pod = new THREE.Mesh(new THREE.SphereGeometry(0.85, 14, 10), toonMat(0x8d3bbd, 0x5a1a8a, 0.35));
-      pod.scale.set(1, 1.25, 1);
-      pod.position.y = 0.8;
-      pod.castShadow = true;
-      const goo = new THREE.Mesh(new THREE.SphereGeometry(0.95, 12, 8), toonMat(0x6a2a9a));
-      goo.scale.set(1, 0.22, 1);
-      goo.position.y = 0.08;
-      g.add(pod, goo);
+      let pod;
+      if(press)pod=winePress(level.world,g,i);
+      else{
+        pod = new THREE.Mesh(new THREE.SphereGeometry(0.85, 14, 10), toonMat(0x8d3bbd, 0x5a1a8a, 0.35));
+        pod.scale.set(1, 1.25, 1);
+        pod.position.y = 0.8;
+        pod.castShadow = true;
+        const goo = new THREE.Mesh(new THREE.SphereGeometry(0.95, 12, 8), toonMat(0x6a2a9a));
+        goo.scale.set(1, 0.22, 1);
+        goo.position.y = 0.08;
+        g.add(pod, goo);
+      }
       const y = level.world.groundH(x, z);
       g.position.set(x, y, z);
       level.scene.add(g);
       // охоронець гнізда (на гості приїде подією від хоста)
+      // Навіть дзеркало витрачає цей крок RNG. Інакше наступна точка
+      // зміщується у гостя, бо охоронця створює тільки хост.
+      const guard=rng.chance(.5)?'walker':'runner';
       if (!this.mirror) {
-        level.zombies.spawn(rng.chance(0.5) ? 'walker' : 'runner', x + 2, z + 1, {
-          anchor: { x, z, r: 6 }, guard: true,
+        level.zombies.spawn(guard, x + 2, z + 1, {
+          anchor: { x, z, r: 6 }, guard: true, patrol:!!level.world.art,
         });
       }
-      nests.push({ x, z, y, mesh: g, pod, progress: 0, cleared: false });
+      nests.push({ x, z, y, mesh: g, pod, press, progress: 0, cleared: false });
     }
     return nests;
   }
@@ -876,7 +1024,7 @@ export class DynamicMissions {
       let extra = '';
       if (m.state === 'active') {
         if (m.type === 'repair' && m.progress > 0) extra = ` (${Math.round(m.progress * 100)}%)`;
-        if (m.type === 'clear') {
+        if (m.type === 'clear'&&!m.finale&&!m.ambush) {
           const n = this.level.zombies.countAliveInZone('warehouse');
           extra = this.crateReady ? t(' — відкрий ящик!') : t(' (зомбі: {n})', { n });
         }
@@ -984,14 +1132,16 @@ export class DynamicMissions {
       if (m.type === 'castle') {
         const target = this._castleTarget(m);
         if (target) mk.push({
-          x: target.x, z: target.z, color: '#ff9e63',
+          x:target.x,z:target.z,color:'#ff9e63',
+          inside:['dungeon','rescue'].includes(m.phase)?'vault':undefined,
           icon: m.phase === 'rescue' ? '🆘' : m.phase === 'dungeon' ? '🧙' : '🏰',
         });
         continue;
       }
       if (m.type === 'shiprescue') {
         const target = this._shipTarget(m);
-        mk.push({ x: target.x, z: target.z, color: '#3fc8d8', icon: '🚢' });
+        mk.push({ x:target.x,z:target.z,color:'#3fc8d8',icon:'🚢',
+          berth:target!==m.boards,vehicle:m.phase==='sailing'||m.phase==='returning' });
         continue;
       }
       if (m.points) {
@@ -1014,6 +1164,18 @@ export class DynamicMissions {
   _complete(id) {
     const m = this.get(id);
     if (!m || m.state === 'done') return;
+    if (this.sunny && this.mirror) return;
+    if (this.sunny && this.level.net) {
+      m.participants = new Set();
+      for (const guest of this.level.net.session.roster.values()) {
+        if (guest.vtag) m.participants.add(guest.vtag);
+      }
+      const now = performance.now();
+      for (const [tag, expiry] of m.disconnected || []) {
+        if (expiry >= now) m.participants.add(tag);
+      }
+      m.disconnected = null;
+    }
     m.state = 'done';
     if (m.beam) { m.beam.remove(); m.beam = null; }
     if (m.zone) { this.level.scene.remove(m.zone.ring); m.zone = null; }
@@ -1024,19 +1186,35 @@ export class DynamicMissions {
     }
     const level = this.level;
     level.addCoins(m.reward);
+    m.entrance?.refresh();
+    if(m.finale)m.finale.refresh();
+    m.rugs?.finish();
+    if(m.type==='convoy')m.departure=level.stats.time;
+    if(m.type==='manor')level.world.art?.toggle('salon',true);
+    if(m.type==='tomb')level.world.art?.toggle('tomb',true);
+    if (m.type==='balloon'||m.type==='tomb'||(m.challenge&&['SWE','CHN'].includes(level.countryId))) {
+      level.audio.landmark?.(level.countryId);
+    }
     level.audio.mission();
     level.bus.emit('missionDone', m);
-    level.netEv('md', m.slotIndex, m.reward, m.type);
+    // Для Сонячного виплату несе знімок з учасниками. Загальна подія md
+    // могла б виплатити нагороду новачку, що зайшов перед відправленням черги.
+    if (!this.sunny) level.netEv('md', m.slotIndex, m.reward, m.type);
     if (this.objectiveOnly) {
       this.allDone = true;
       level.game._onFrontObjectiveComplete(level);
       return;
     }
-    const count = Math.round(m.horde * ((level.country && level.country.difficulty.counts) || 1));
-    if (count <= 0) {
-      this._maybeStartLivingWorld(m);
-      return;
-    }
+    this._queueHorde(m);
+    this._maybeStartLivingWorld(m);
+  }
+
+  _queueHorde(m,amount=m.horde) {
+    if(m.waveScheduled)return;
+    const level=this.level;
+    const count=Math.round(amount*((level.country&&level.country.difficulty.counts)||1));
+    if(count<=0)return;
+    m.waveScheduled=true;
     const fresh = !this.pendingHorde;
     if (this.pendingHorde) this.pendingHorde.count += count;
     else this.pendingHorde = { t: 5, count };
@@ -1058,7 +1236,6 @@ export class DynamicMissions {
       level.bus.emit('hordeWarning', 5);
       level.netEv('hw'); // кооп: попередження про орду і гостю
     }
-    this._maybeStartLivingWorld(m);
   }
 
   // 👹 v302: телеграф елітної хвилі — стінгер + банер-попередження (bus) + ev гостям.
@@ -1183,17 +1360,25 @@ export class DynamicMissions {
   }
 
   // цивільні з хліва (порятунок) — як і раніше
-  spawnCivilians() {
-    const { x, z } = this.L.rescue;
-    const kinds = this.level.countryId === 'MOON'
+  _rescueKinds() {
+    return this.level.countryId === 'MOON'
       ? ['astronaut-commander', 'astronaut-engineer', 'astronaut-medic']
       : (this.level.countryId === 'ESP'
         ? ['musician-trumpet', 'musician-guitar', 'musician-drum']
         : ['medic', 'granny', 'kid']);
-    kinds.forEach((kind, i) => {
-      const rig = makeCivilian(kind, this.level.rng);
-      const cx = x - 1.5 + i * 1.5, cz = z + 0.5;
-      rig.group.position.set(cx, this.level.world.groundH(cx, cz), cz);
+  }
+
+  spawnCivilians(silent = false) {
+    const { x, z } = this.L.rescue;
+    const rescue = this.missions.find(m => m.type === 'rescue');
+    const residents = rescue?.residents;
+    if (rescue) rescue.residents = null;
+    if (residents && !this.mirror) this.party = new RescueParty(this.level,this.missions.find(item=>item.flight)?.flight);
+    this._rescueKinds().forEach((kind, i) => {
+      const rig = residents?.[i] || makeCivilian(kind, this.level.rng, this.sunny ? 'UKR' : this.level.countryId);
+      const cx = x + (i - 1) * .79, cz = z - .56 + Math.abs(1 - i) * .51;
+      rig.group.visible = true;
+      rig.group.position.set(cx, standingHeight(this.level.world,cx,cz), cz);
       this.level.scene.add(rig.group);
       this.civilians.push({
         rig, kind, x: cx, z: cz,
@@ -1201,17 +1386,31 @@ export class DynamicMissions {
         angle: (i / 3) * Math.PI * 2,
         cheerT: 2.5,
       });
+      if (this.sunny) startEvacuation(this.level, this.civilians.at(-1), i);
+      this.party?.start(this.civilians.at(-1),i);
       if (kind === 'medic') this.medicAlive = true;
     });
+    if (this.sunny && !silent) this.sunny.play('rescue');
   }
 
   _updateCivilians(dt) {
     const level = this.level;
     const player = level.player;
+    this.party?.sample(dt);
     for (const c of this.civilians) {
       const rig = c.rig;
       let spd = 0, tx = null, tz = null;
-      if (c.state === 'exit') {
+      if (c.evacuating || this.sunny && c.route || c.exit && this.party) {
+        spd = c.evacuating?advanceExit(level.world,c,dt)
+          :this.party?this.party.advance(c,dt):advanceEvacuation(level.world,c,dt);
+        setAnim(rig, spd ? spd>4.5?'run':'walk' : c.cheerT > 0 ? 'cheer' : 'idle');
+        rig.anim.speed = spd;
+        c.cheerT = Math.max(0, c.cheerT - dt);
+        if(!c.evacuating)c.y=standingHeight(level.world,c.x,c.z,c.y);
+        rig.group.position.set(c.x,c.y,c.z);
+        updateRig(rig,dt);
+        continue;
+      } else if (c.state === 'exit') {
         c.exitT += dt;
         tx = this.L.rescue.x + (c.angle - 3) * 1.2;
         tz = this.L.rescue.z - 8;
@@ -1257,7 +1456,7 @@ export class DynamicMissions {
       if (c.cheerT > 0) c.cheerT -= dt;
       const solved = level.world.collide(c.x, c.z, 0.4);
       c.x = solved.x; c.z = solved.z;
-      rig.group.position.set(c.x, level.world.groundH(c.x, c.z), c.z);
+      rig.group.position.set(c.x, level.world.walkH(c.x, c.z), c.z);
       updateRig(rig, dt);
     }
     const medic = this.civilians.find((c) => c.kind === 'medic');
@@ -1266,7 +1465,7 @@ export class DynamicMissions {
       for (const pl of patients) {
         if (pl.health <= 0) continue;
         const d = Math.hypot(medic.x - pl.pos.x, medic.z - pl.pos.z);
-        if (d >= 9) continue;
+        if (d >= 9 || Math.abs(medic.rig.group.position.y-pl.pos.y)>2.42) continue;
         if (pl.pid === 1) {
           if (player.health < player.maxHealth) {
             player.heal(3.2 * dt);
@@ -1311,6 +1510,7 @@ export class DynamicMissions {
     this.prompt = null;
 
     this._updateBeams(dt);
+    this._regionalMotion(dt,input,allowControl);
 
     // відкладена орда
     if (this.pendingHorde) {
@@ -1360,8 +1560,9 @@ export class DynamicMissions {
         this.bossStarted = true;
         if (this.bossBeam) { this.bossBeam.remove(); this.bossBeam = null; }
         level.zombies.spawnBoss(this.bossHpLeft);
-        level.audio.bossRoar(level.country && level.country.id); // сценка «Леся + бос» цієї країни
         level.bus.emit('bossStart');
+        // Як на гості, спочатку даємо короткій сценці зарезервувати голос.
+        level.audio.bossRoar(level.country && level.country.id);
         level.netEv('bstart');
         for (let i = 0; i < 6; i++) {
           const a = (i / 6) * Math.PI * 2 + 0.5;
@@ -1383,7 +1584,10 @@ export class DynamicMissions {
       const target = this._beamTarget(m);
       if (!target) continue;
       const g = m.beam.group;
-      const ty = this.level.world.groundH(target.x, target.z);
+      const world=this.level.world;
+      const vault=m.type==='castle'&&(m.phase==='dungeon'||m.phase==='rescue');
+      const ty=target.onWall?target.y:vault?world.dungeonGroundH(target.x,target.z):
+        m.type==='manor'&&Number.isFinite(target.y)?target.y:world.walkH(target.x,target.z);
       g.position.x += (target.x - g.position.x) * Math.min(1, dt * 6);
       g.position.z += (target.z - g.position.z) * Math.min(1, dt * 6);
       g.position.y = ty;
@@ -1394,6 +1598,14 @@ export class DynamicMissions {
   // куди має стояти маяк місії просто зараз
   _beamTarget(m) {
     if (m.state !== 'active') return null;
+    if (m.challenge) return m.challenge.guidance;
+    if(m.panels?.[m.switches])return m.panels[m.switches];
+    if (m.finale) return m.finale.target;
+    if (m.entrance&&!m.opened) return m.entrance.target;
+    if (m.ambush&&!this.crateReady) return m.ambush.target;
+    if (this.level.world.art && m.type === 'rescue') return this.level.world.barnDoorCollider;
+    if (this.level.world.art && m.type === 'repair') return m.repairPoint;
+    if (this.level.world.art && m.type === 'clear') return this.level.world.weaponCrate;
     if (m.type === 'rebuild') {
       if (m.phase === 'musicians') return this.level.country.map.storySites.musicians;
       if (m.phase === 'tools') return m.tools.find((it) => !it.taken) || null;
@@ -1404,8 +1616,7 @@ export class DynamicMissions {
       return m.phase === 'fragments' ? m.fragments.find((fragment) => !fragment.taken) : m.site;
     }
     if (m.type === 'manor') {
-      const manor = this.level.world.zombieManor;
-      return m.phase === 'rescue' ? manor.hostage : { x: manor.x - manor.w / 2, z: manor.z };
+      return manorTarget(this,m);
     }
     if (m.type === 'collect') {
       const next = m.crates.find((c) => !c.taken);
@@ -1441,23 +1652,28 @@ export class DynamicMissions {
   }
 
   // ---------- апдейтери типів ----------
+  _releaseResidents(m) {
+    if (m.opened || this.mirror || m.state!=='active') return;
+    m.opened=true;
+    m.openedT=0;
+    m.entrance?.refresh();
+    this.level.world.openBarn();
+    this.level.audio.door();
+    this.spawnCivilians();
+    this.level.netEv('barn');
+  }
+
   _up_rescue(m, dt, input, allowControl) {
     const level = this.level;
     const player = level.player;
     if (!m.opened) {
+      if(m.entrance)return m.entrance.update(this,dt,input,allowControl);
       const door = level.world.barnDoorCollider;
       const d = Math.hypot(player.pos.x - door.x, player.pos.z - (door.z - 1));
       if (d < 3.2) {
-        this.prompt = { text: level.countryId === 'MOON'
-          ? t('Натисни {k} — відкрий аварійний модуль', { k: interactKey() })
-          : t('Натисни {k} — відчини хлів', { k: interactKey() }), hold: false };
+        this.prompt={text:rescueCue(level.countryId),hold:false};
         if (allowControl && input.pressed('KeyE')) {
-          m.opened = true;
-          m.openedT = 0;
-          level.world.openBarn();
-          level.audio.door();
-          this.spawnCivilians();
-          level.netEv('barn');
+          this._releaseResidents(m);
           input.justPressed.delete('KeyE');
         }
       }
@@ -1475,6 +1691,7 @@ export class DynamicMissions {
   }
 
   _up_repair(m, dt, input, allowControl) {
+    if (m.challenge) return m.challenge.update(this,dt,input,allowControl);
     const level = this.level;
     const player = level.player;
     const rp = m.repairPoint || level.world.repairPoint;
@@ -1537,10 +1754,21 @@ export class DynamicMissions {
   _up_clear(m, dt, input, allowControl) {
     const level = this.level;
     const player = level.player;
+    if(m.finale){
+      if(!m.finale.update(this,dt,input,allowControl))return;
+      this.crateReady=true;
+      m.crateOpenedT=1;
+      level.world.openCrate();
+      level.netEv('crate');
+      m.title=m.finale.title;
+      this.prompt=null;
+      this._rewardClear(m);
+      return;
+    }
     if (!this.crateReady) {
-      if (level.zombies.countAliveInZone('warehouse') === 0) {
+      if (m.ambush ? awaken(this,m,dt) : level.zombies.countAliveInZone('warehouse') === 0) {
         this.crateReady = true;
-        level.bus.emit('toast', t('Склад зачищено! Відкрий ящик зі зброєю 📦'));
+        level.bus.emit('toast',m.ambush?t('Візьми скарб біля гробниці'):t('Склад зачищено! Відкрий ящик зі зброєю 📦'));
       }
     } else if (m.crateOpenedT < 0) {
       const wc = level.world.weaponCrate;
@@ -1557,28 +1785,27 @@ export class DynamicMissions {
       }
     } else {
       m.crateOpenedT += dt;
-      if (m.crateOpenedT > 0.9) {
-        const w = level.country.weaponReward;
-        if (w) {
-          const hadIt = (level.game.save.weapons || []).includes(w);
-          level.game.unlockWeapon(w); // видає зброю (соло/хост); якщо вже є — unlockWeapon сам дає +300 монет і тост «вже є»
-          this._complete(m.id);
-          // тост-нагороду показуємо ЛИШЕ якщо зброя справді нова; weaponRewardToast — ФУНКЦІЯ,
-          // тож ВИКЛИКАЄМО її (раніше емітували саму функцію → у тост лазив код), і не дублюємо
-          // повідомлення «Ти отримав…», коли зброя вже була (тоді гравець бачить «вже є +300»)
-          if (!hadIt && level.country.weaponRewardToast) {
-            const tw = level.country.weaponRewardToast;
-            level.bus.emit('toast', typeof tw === 'function' ? tw() : tw);
-          }
-        } else {
-          // 🇪🇸/🇮🇹 склад без зброї: ящик дає МОНЕТИ (вогнемет/лазер тепер за зірковий рівень)
-          const c = level.country.coinReward || 120;
-          level.game.save.coins += c;
-          level.game.saveGame();
-          this._complete(m.id);
-          level.bus.emit('toast', t('📦 Ящик зі скарбом! +{c} монет 💰', { c }));
-        }
+      if (m.crateOpenedT > 0.9) this._rewardClear(m);
+    }
+  }
+
+  _rewardClear(m) {
+    if(m.state!=='active')return;
+    const level=this.level,weapon=level.country.weaponReward;
+    if(weapon){
+      const hadIt=(level.game.save.weapons||[]).includes(weapon);
+      level.game.unlockWeapon(weapon);
+      this._complete(m.id);
+      if(!hadIt&&level.country.weaponRewardToast){
+        const message=level.country.weaponRewardToast;
+        level.bus.emit('toast',typeof message==='function'?message():message);
       }
+    }else{
+      const c=level.country.coinReward||120;
+      level.game.save.coins+=c;
+      level.game.saveGame();
+      this._complete(m.id);
+      level.bus.emit('toast',m.finale?t('Нагорода міста · +{c} монет',{c}):t('📦 Ящик зі скарбом! +{c} монет 💰',{c}));
     }
   }
 
@@ -1613,6 +1840,10 @@ export class DynamicMissions {
     const defenders = level.players || [{ pos: player.pos, health: player.health }];
     const inZone = defenders.some((p) => p.health > 0
       && Math.hypot(p.pos.x - m.zone.x, p.pos.z - m.zone.z) < m.zone.r);
+    if (this.sunny && this.civilians.length && this.sunny.safe < 3) {
+      this.prompt = { text: t('Люди йдуть на площу · {n}/3', { n: this.sunny.safe }), hold: false };
+      return;
+    }
     m.zone.ring.material.opacity = 0.35 + Math.sin(performance.now() / 300) * 0.2;
     if (!m.started) {
       if (inZone) {
@@ -1620,12 +1851,19 @@ export class DynamicMissions {
         level.bus.emit('toast', t('🛡️ ОБОРОНА! Протримайся в зоні {n} секунд!', { n: Math.ceil(m.timer) }));
         level.audio.horde();
         m.waveT = 1.5;
+        if(this.sunny){
+          // На першій обороні хвилі на 1.5, 10.5 і 19.5 с уже дають
+          // 3+4+5 ворогів. Решта двадцятки наступає разом з елітами.
+          // Вночі лишається повний додатковий загін.
+          const reserve=this.runIndex===0?Math.max(1,m.horde-12):m.horde;
+          this._queueHorde(m,reserve);
+        }
       }
       return;
     }
     // таймер іде лише в зоні — вийшов: пауза і підказка
     if (inZone) {
-      m.timer -= dt;
+      m.timer = Math.max(0, m.timer - dt);
       m.waveT -= dt;
       if (m.waveT <= 0) {
         m.waveT = 9;
@@ -1636,8 +1874,8 @@ export class DynamicMissions {
         this._complete(m.id);
         level.bus.emit('toast', t('🛡️ Зону втримано! Молодець!'));
       }
-    } else {
-      this.prompt = { text: t('🛡️ Повернись у синє коло — оборона на паузі!'), hold: false };
+    } else if(!m.optional || (!this.prompt&&Math.hypot(player.pos.x-m.zone.x,player.pos.z-m.zone.z)<m.zone.r+9)) {
+      this.prompt = { text: t('🛡️ Повернись у синє коло — оборона на паузі!'), control:'move',hold:false };
     }
   }
 
@@ -1676,7 +1914,7 @@ export class DynamicMissions {
     const bases = m.type === 'bases';
     for (const n of m.nestList) {
       if (n.cleared) continue;
-      n.pod.scale.y = 1.25 + Math.sin(performance.now() / 350 + n.x) * 0.07;
+      paintStation(n);
       const d = Math.hypot(player.pos.x - n.x, player.pos.z - n.z);
       let holders = 0;
       if (d < 3.8 && allowControl && input.down('KeyE')) holders++;
@@ -1701,6 +1939,7 @@ export class DynamicMissions {
             n.cleared = true;
             m.cleared++;
             level.scene.remove(n.mesh);
+            disposeObject(n.mesh);
             level.netEv('nest', m.slotIndex, m.nestList.indexOf(n));
             level.audio.shieldBreak();
             level.effects.burst(new THREE.Vector3(n.x, n.y + 1, n.z), 0x8d3bbd, 16, { speed: 4, up: 4, life: 0.8, size: 1.2 });
@@ -1712,7 +1951,7 @@ export class DynamicMissions {
         } else {
           n.progress = Math.max(0, n.progress - dt * 0.5);
         }
-        break;
+        if(m.state==='done')break;
       } else if (n.progress > 0) {
         n.progress = Math.max(0, n.progress - dt * 0.5);
       }
@@ -1736,7 +1975,24 @@ export class DynamicMissions {
     m.started = true;
     const level = this.level;
     const manor = level.world.zombieManor;
-    if (this.mirror || !manor) return;
+    if (!manor) return;
+    this._stagePeople(m);
+    const rng = new RNG(level.country.seed + 953 + this.runIndex);
+    const chestSpots = [
+      [0,-1,0],[1,1,0],[2,-1,0],[3,1,1],[2,-1,1],
+    ];
+    const rewards = ['coins', 'crystals', 'xp', 'buff'];
+    m.chests = chestSpots.map(([bay, side, floor]) => {
+      const mesh=new THREE.Group(),lid=new THREE.Group();
+      treasureChest(level.world,mesh,lid);
+      mesh.rotation.y=side<0?Math.PI:0;
+      const x=manor.doors[bay]-manor.w*.052,z=manor.z+side*manor.d*.174;
+      const y=manor.base+(floor?5.15:.35);
+      mesh.position.set(x, y, z);
+      level.scene.add(mesh);
+      return { x, z, y, floor, mesh,lid, opened: false, reward: rng.pick(rewards), buff: rng.pick(['speed', 'rage', 'bubble', 'magnet']) };
+    });
+    if(this.mirror)return;
 
     const points = [];
     // 80 ворогів на першому поверсі, 40 — у кімнатах другого.
@@ -1748,7 +2004,7 @@ export class DynamicMissions {
         + ((j % 10) + 0.5) * (manor.building.w - 24) / 10;
       let pz = manor.building.z - manor.building.d / 2 + 12
         + (Math.floor(j / 10) + 0.5) * (manor.building.d - 24) / rows;
-      for (const wallX of [-45, 0, 45]) if (Math.abs(px - (manor.building.x + wallX)) < 3) px += 5;
+      for (const wallX of manor.cuts) if (Math.abs(px - wallX) < 3) px += px<wallX?-3:3;
       if (Math.abs(Math.abs(pz - manor.building.z) - 7) < 3) pz += pz < manor.building.z ? -5 : 5;
       points.push({ x: px, z: pz, floor });
     }
@@ -1766,36 +2022,32 @@ export class DynamicMissions {
       m.manorZombies.push(zombie);
     });
 
-    const rng = new RNG(level.country.seed + 953 + this.runIndex);
-    const chestSpots = [
-      [-66, -35, 0], [-20, 35, 0], [30, -35, 0],
-      [66, 35, 1], [20, -35, 1],
-    ];
-    const rewards = ['coins', 'crystals', 'xp', 'buff'];
-    const wood = toonMat(0x8a542f);
-    const gold = toonMat(0xe0b83f, 0xa87418, 0.35);
-    m.chests = chestSpots.map(([ox, oz, floor]) => {
-      const mesh = new THREE.Group();
-      const box = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.8, 1.3), wood);
-      box.position.y = 0.42;
-      const lid = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.35, 1.4), gold);
-      lid.position.y = 1;
-      mesh.add(box, lid);
-      mesh.traverse((o) => { if (o.isMesh) o.castShadow = true; });
-      const x = manor.x + ox, z = manor.z + oz;
-      const y = level.world.groundH(x, z) + floor * 5.15;
-      mesh.position.set(x, y, z);
-      level.scene.add(mesh);
-      return { x, z, y, floor, mesh, opened: false, reward: rng.pick(rewards), buff: rng.pick(['speed', 'rage', 'bubble', 'magnet']) };
-    });
     level.audio.horde();
   }
 
-  _openManorChest(m, chest) {
-    if (!chest || chest.opened) return false;
-    const level = this.level;
-    chest.opened = true;
-    level.scene.remove(chest.mesh);
+  // Гість надсилає лише номер. Хост перевіряє кімнату, поверх і
+  // близькість. Результат зберігається у стані навіть після перемоги.
+  useManorChest(player,i){
+    const m=this.get('manor');
+    if(this.mirror||!m?.started||m.state==='locked'||!Number.isInteger(i)||!(player?.health>0))return;
+    const c=m.chests[i];
+    if(!c||c.opened||Math.hypot(c.x-player.pos.x,c.z-player.pos.z)>=3||Math.abs(c.y-player.pos.y)>=2.5)return;
+    const tag=this.level.net?.session.roster.get(player.pid)?.vtag;
+    if(tag)this._openManorChest(m,c,tag);
+  }
+
+  _openManorChest(m,chest,owner=null){
+    if(!m?.started||!chest||chest.opened)return false;
+    chest.opened=true;
+    chest.owner=owner;
+    if(!owner&&!this.mirror)this._rewardManorChest(chest);
+    return true;
+  }
+
+  _rewardManorChest(chest){
+    if(chest.paid)return;
+    chest.paid=true;
+    const level=this.level;
     if (chest.reward === 'coins') {
       level.addCoins(100);
       level.bus.emit('toast', t('Нагорода: {i} {n}', { i: '💰', n: t('100 монет') }));
@@ -1816,31 +2068,50 @@ export class DynamicMissions {
 
   _updateManorChests(m, input, allowControl) {
     const player = this.level.player;
-    for (const chest of m.chests) {
+    for (const [i,chest] of m.chests.entries()) {
       if (chest.opened) continue;
       if (Math.hypot(player.pos.x - chest.x, player.pos.z - chest.z) >= 3
         || Math.abs(player.pos.y - chest.y) >= 2.5) continue;
       this.prompt = { text: t('Натисни {k} — відкрити скриню', { k: interactKey() }), hold: false };
       if (allowControl && input.pressed('KeyE')) {
-        this._openManorChest(m, chest);
+        if(this.mirror)this.level.net.sendUse('manorChest',{i});
+        else this._openManorChest(m,chest);
         input.justPressed.delete('KeyE');
       }
       break;
     }
   }
 
-  _spawnManorCivilians(m) {
-    const level = this.level;
-    const manor = level.world.zombieManor;
-    const kinds = ['medic', 'granny', 'kid', 'granny', 'kid'];
-    kinds.forEach((kind, i) => {
-      const rig = makeCivilian(kind, level.rng);
-      const x = manor.entrance.x - 4 + i * 2, z = manor.entrance.z - 5;
-      rig.group.position.set(x, level.world.groundH(x, z), z);
-      level.scene.add(rig.group);
-      this.civilians.push({ rig, kind, x, z, state: 'follow', angle: (i / kinds.length) * Math.PI * 2, cheerT: 3 });
-      if (kind === 'medic') this.medicAlive = true;
+  // Бранці перебувають у залі до порятунку. Після відкриття ці самі
+  // сітки виходять через сходи. Повторний знімок не породжує нову групу.
+  _stagePeople(m) {
+    if(m.captives||m.released)return;
+    const {world,rng,scene}=this.level;
+    const castle=m.type==='castle';
+    const site=castle?world.castleDungeon:world.zombieManor.hostage;
+    const kinds=castle?['kid','granny','medic']:['medic','granny','kid','granny','kid'];
+    m.captives=kinds.map((kind,i)=>{
+      const rig=makeCivilian(kind,rng,castle?'POL':'ESP');
+      const x=site.x+(castle?2.119:(i-2)*1.393);
+      const z=site.z+(castle?(i-1)*1.497:3.433+(i%2)*.503);
+      rig.group.position.set(x,site.y,z);
+      rig.group.rotation.y=castle?Math.PI/2:0;
+      scene.add(rig.group);
+      return {rig,kind,x,y:site.y,z};
     });
+  }
+
+  _releasePeople(m){
+    if(m.released)return;
+    this._stagePeople(m);
+    m.released=true;
+    for(const [i,c] of m.captives.entries()){
+      Object.assign(c,{state:'leaving',next:0,route:exitRoute(this.level.world,i),
+        delay:.831+i*.377,cheerT:0,evacuating:true});
+      this.civilians.push(c);
+      if(c.kind==='medic')this.medicAlive=true;
+    }
+    m.captives=null;
   }
 
   _up_manor(m, dt, input, allowControl) {
@@ -1871,12 +2142,100 @@ export class DynamicMissions {
     if (!holders) return;
     m.rescueProgress = Math.min(1, m.rescueProgress + (dt * holders) / 3);
     if (m.rescueProgress < 1) return;
-    this._spawnManorCivilians(m);
+    this._releasePeople(m);
     this._complete(m.id);
     level.bus.emit('toast', t('🏛️ Людей із маєтку врятовано!'));
   }
 
+  _grantSettlement(m) {
+    const level = this.level;
+    const settlement = level.game.save.settlement || (level.game.save.settlement = { level: 0, wood: 0, stone: 0, survivors: 0 });
+    const maxed = (settlement.level | 0) >= 3;
+    settlement.level = Math.min(3, (settlement.level | 0) + 1);
+    // 🏗️ поселення качається до 3 рівня. Далі дерево й камінь нема куди дівати —
+    // тож надлишок одразу перетворюється на монети замість мертвого лічильника.
+    if (maxed) {
+      const coins = Math.round((m.wood + m.stone) * 2);
+      level.game.save.coins = (level.game.save.coins | 0) + coins;
+      level.bus.emit('toast', t('🏗️ Поселення вже на максимумі — матеріали продано: 🪙 +{n}', { n: coins }));
+    } else {
+      settlement.wood = Math.min(999999, (settlement.wood | 0) + m.wood);
+      settlement.stone = Math.min(999999, (settlement.stone | 0) + m.stone);
+    }
+    settlement.survivors = Math.min(9999, (settlement.survivors | 0) + 3);
+    // Зберігаємо разом із монетами місії в addCoins, після всіх змін.
+    return settlement;
+  }
+
+  // При розриві враховуємо лише етап, на якому гість уже грав. Вихід
+  // через кнопку не дає нагороди за подальші дії команди.
+  noteVillageDeparture(tag, why) {
+    if (!this.sunny || this.mirror || !tag) return;
+    const m = this.missions.find(stage => stage.state === 'active');
+    if (!m) return;
+    if (why === 'lost') {
+      m.disconnected ||= new Map();
+      const now = performance.now();
+      for (const [id, expiry] of m.disconnected) if (expiry < now) m.disconnected.delete(id);
+      m.disconnected.set(tag, now + 30_000);
+    } else m.disconnected?.delete(tag);
+  }
+
+  // Якщо під час розриву підтвердження не доїхало, його дублює знімок.
+  // Для гостя, який прийшов пізніше, попередні етапи відображаємо без виплати.
+  _claimVillageStage(m) {
+    if (m.creditChecked) return false;
+    const rid = this.level.net?.spec?.rid;
+    if (typeof rid !== 'string' || !/^[a-f0-9]{16}$/.test(rid)) return false;
+    m.creditChecked = true;
+    const settlement = this.level.game.save.settlement;
+    const ledger = settlement.coop ||= { v: 1, claims: {} };
+    const bit = 1 << m.slotIndex;
+    if (ledger.claims[rid] & bit) return false;
+    ledger.claims[rid] = (ledger.claims[rid] | 0) | bit;
+    const ids = Object.keys(ledger.claims);
+    if (ids.length > 32) delete ledger.claims[ids[0]];
+    if (m.type === 'rebuild') this._grantSettlement(m.required);
+    return true;
+  }
+
+  _takeTool(m, tool, silent = false) {
+    if (!tool || tool.taken) return;
+    tool.taken = true;
+    const level = this.level;
+    level.scene.remove(tool.mesh);
+    disposeObject(tool.mesh);
+    level.player.giveWeapon(tool.kind, !silent);
+    if (!silent) {
+      level.audio.pickup();
+      level.bus.emit('toast', tool.kind === 'axe' ? t('🪓 Сокиру знайдено!') : t('⛏️ Кірку знайдено!'));
+    }
+    if (m.tools.every((it) => it.taken)) {
+      m.phase = 'resources';
+      if (!silent) level.bus.emit('toast', m.spanish
+        ? t('⛏️ Інструменти готові — добудь 50 заліза, 100 каменю і 55 дерева!')
+        : t('⛏️ Інструменти готові — добудь 120 дерева і 50 каменю!'));
+    }
+  }
+
+  // У кімнаті гість надсилає лише номер об'єкта. Відстань, інструмент,
+  // черговість фаз та обсяг здобутого визначає хост.
+  useVillage(player, kind, i, near) {
+    if (this.mirror || !this.sunny || !Number.isInteger(i)) return;
+    const m = this.get('rebuild');
+    if (!m || m.state !== 'active') return;
+    if (kind === 'vtool' && m.phase === 'tools') {
+      const tool = m.tools[i];
+      if (tool && near(tool.x, tool.z, 3.8)) this._takeTool(m, tool);
+    } else if (kind === 'vnode' && m.phase === 'resources') {
+      const node = m.points[i];
+      if (!node || node.done || !near(node.x, node.z, 5.4) || this.level.stats.time < (player.harvestAt || 0)) return;
+      if (this.damageResource(node, node.mesh.position, player.curWeapon)) player.harvestAt = this.level.stats.time + 0.5;
+    }
+  }
+
   _up_rebuild(m, dt, input, allowControl) {
+    if (m.phase === 'done' || m.state === 'done') return;
     const level = this.level;
     const player = level.player;
     if (m.phase === 'musicians') {
@@ -1913,17 +2272,8 @@ export class DynamicMissions {
           : t('Натисни {k} — взяти кірку', { k: interactKey() }), hold: false };
         if (allowControl && input.pressed('KeyE')) {
           input.justPressed.delete('KeyE');
-          tool.taken = true;
-          level.scene.remove(tool.mesh);
-          player.giveWeapon(tool.kind);
-          level.audio.pickup();
-          level.bus.emit('toast', tool.kind === 'axe' ? t('🪓 Сокиру знайдено!') : t('⛏️ Кірку знайдено!'));
-          if (m.tools.every((it) => it.taken)) {
-            m.phase = 'resources';
-            level.bus.emit('toast', m.spanish
-              ? t('⛏️ Інструменти готові — добудь 50 заліза, 100 каменю і 55 дерева!')
-              : t('⛏️ Інструменти готові — добудь 120 дерева і 50 каменю!'));
-          }
+          if (this.mirror) level.net.sendUse('vtool', { i: m.tools.indexOf(tool) });
+          else this._takeTool(m, tool);
         }
         break;
       }
@@ -1953,9 +2303,17 @@ export class DynamicMissions {
     if (d < m.dest.r) this.prompt = { text: m.spanish
       ? t('Тримай {k} — відновлюй музичний центр', { k: interactKey() })
       : t('Тримай {k} — відновлюй центр міста', { k: interactKey() }), hold: true, progress: m.buildProgress };
-    if (d < m.dest.r && allowControl && input.down('KeyE')) {
+    if (this.mirror) {
+      if (level.net) level.net.holdE = allowControl && d < m.dest.r;
+      return;
+    }
+    // Кілька учасників підстраховують одне одного, але не множать
+    // швидкість будівництва чи останню нагороду.
+    const remoteBuilding = this.sunny && level.players?.some(pl => pl.pid !== 1 && pl.health > 0
+      && pl.holdE && Math.hypot(pl.pos.x - m.dest.x, pl.pos.z - m.dest.z) < m.dest.r);
+    if (remoteBuilding || (d < m.dest.r && allowControl && input.down('KeyE'))) {
       m.buildWaveT -= dt;
-      if (m.buildWaveT <= 0) {
+      if (m.buildWaveT <= 0 && m.buildWaves < Math.ceil(m.buildSeconds / 10)) {
         m.buildWaveT += 10;
         m.buildWaves++;
         for (const side of m.attackSides) {
@@ -1979,22 +2337,9 @@ export class DynamicMissions {
           : t('🧟 Зомбі атакують центр з обох боків!'));
       }
       m.buildProgress = Math.min(1, m.buildProgress + dt / m.buildSeconds);
-      if (m.buildProgress >= 1) {
-        const settlement = level.game.save.settlement || (level.game.save.settlement = { level: 0, wood: 0, stone: 0, survivors: 0 });
-        const maxed = (settlement.level | 0) >= 3;
-        settlement.level = Math.min(3, (settlement.level | 0) + 1);
-        // 🏗️ поселення качається до 3 рівня. Далі дерево й камінь нема куди дівати —
-        // тож надлишок одразу перетворюється на монети замість мертвого лічильника.
-        if (maxed) {
-          const coins = Math.round((m.wood + m.stone) * 2);
-          level.game.save.coins = (level.game.save.coins | 0) + coins;
-          level.bus.emit('toast', t('🏗️ Поселення вже на максимумі — матеріали продано: 🪙 +{n}', { n: coins }));
-        } else {
-          settlement.wood = Math.min(999999, (settlement.wood | 0) + m.wood);
-          settlement.stone = Math.min(999999, (settlement.stone | 0) + m.stone);
-        }
-        settlement.survivors = Math.min(9999, (settlement.survivors | 0) + 3);
-        level.game.saveGame();
+      if (m.buildProgress >= 1 - 1e-9) {
+        m.buildProgress = 1;
+        const settlement = this._grantSettlement(m);
         m.rebuilt = this._makeCityCenter(m);
         m.phase = 'done';
         level.bus.emit('toast', m.spanish
@@ -2201,8 +2546,10 @@ export class DynamicMissions {
     const level = this.level;
     p.done = true;
     m.activated++;
+    if(m.type==='bonfire')p.lamp.visible=true;
     p.lamp.material.color.set(cfg.color);
     level.effects.burst(new THREE.Vector3(p.x, p.y + 1.2, p.z), cfg.color, 14, { speed: 3.5, up: 4, life: 0.7, size: 1.1 });
+    if (m.type==='convoy') level.audio.landmark?.('DEU');
     level.netEv('mact', m.slotIndex, m.points.indexOf(p));
     if (m.activated < cfg.n) {
       // проміжна точка — легкий чекпойнт (БЕЗ голосу «квест виконано»)
@@ -2226,35 +2573,26 @@ export class DynamicMissions {
     const waterY = level.world.rivers[0]?.level
       ?? level.world.groundH((dock.x + shore.x) / 2, (dock.z + shore.z) / 2) + 0.2;
 
-    const ship = new THREE.Group();
-    const hull = new THREE.Mesh(new THREE.BoxGeometry(5.2, 1.1, 9.5), toonMat(0x75462c));
-    hull.position.y = 0.55;
-    const deck = new THREE.Mesh(new THREE.BoxGeometry(4.6, 0.25, 7.8), toonMat(0xc58a4b));
-    deck.position.y = 1.2;
-    const cabin = new THREE.Mesh(new THREE.BoxGeometry(2.8, 1.9, 2.5), toonMat(0xf0dfba));
-    cabin.position.set(0, 2.05, 1.5);
-    const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.13, 6, 8), toonMat(0x5b3925));
-    mast.position.set(0, 4.1, -0.7);
-    const sail = new THREE.Mesh(new THREE.PlaneGeometry(3.8, 3.6), toonMat(0xf4eee0));
-    sail.position.set(0, 4.4, -0.78);
-    sail.rotation.y = Math.PI;
-    ship.add(hull, deck, cabin, mast, sail);
+    const ship=launchFerry(level.world);
+    const foam=bowWave(level.world);
     ship.position.set(dock.x, waterY - 0.22, dock.z);
+    ship.rotation.y = Math.atan2(shore.x - dock.x, shore.z - dock.z);
     level.scene.add(ship);
 
-    const crate = new THREE.Mesh(new THREE.BoxGeometry(1.8, 1.2, 1.5), toonMat(0x9a6538));
+    const crate = level.world.art ? freight(level.world,1.266,true)
+      : new THREE.Mesh(new THREE.BoxGeometry(1.8, 1.2, 1.5), toonMat(0x9a6538));
     crate.position.set(boards.x, level.world.groundH(boards.x, boards.z) + 0.65, boards.z);
     level.scene.add(crate);
     const people = ['kid', 'granny', 'kid'].map((kind, i) => {
-      const rig = makeCivilian(kind, level.rng);
-      const x = shore.x + 7, z = shore.z - 2 + i * 2;
-      rig.group.position.set(x, level.world.groundH(x, z), z);
+      const rig = makeCivilian(kind, level.rng, 'TUR');
+      const landing = level.world.ports[1];
+      rig.group.position.set(landing.landingX, landing.top, shore.z - 2 + i * 2);
       level.scene.add(rig.group);
       return rig;
     });
     Object.assign(m, {
       phase: 'find', repairProgress: 0, rescueProgress: 0, unloadProgress: 0, sailT: 0,
-      carrierPid: 0, riderMask: 0, dock, shore, boards, waterY, ship, crate, people, title: t('Знайди ящик із дошками'),
+      carrierPid: 0, riderMask: 0, dock, shore, boards, waterY, ship, foam, crate, people, title: t('Знайди ящик із дошками'),
     });
   }
 
@@ -2274,24 +2612,22 @@ export class DynamicMissions {
   }
 
   _setShipPosition(m, t, returning = false, movePlayer = true) {
-    const a = returning ? m.shore : m.dock;
-    const b = returning ? m.dock : m.shore;
-    const x = a.x + (b.x - a.x) * t, z = a.z + (b.z - a.z) * t;
-    m.ship.position.set(x, m.waterY - 0.22, z);
-    m.ship.rotation.y = Math.atan2(b.x - a.x, b.z - a.z);
-    const player = this.level.player;
-    if (movePlayer) {
-      player.pos.set(x, m.waterY + 1.1, z);
-      if (player.vel) player.vel.set(0, 0, 0);
+    if (m.sounded !== m.phase) {
+      m.sounded = m.phase;
+      if (!this.mirror || t <= 0.25) this.level.audio.ferryHorn();
     }
-    if (m.phase === 'returning') m.people.forEach((rig, i) => rig.group.position.set(x - 1.2 + i * 1.2, m.waterY + 1.1, z + 0.6));
+    sail(this.level,m,t,returning,movePlayer);
   }
 
-  _syncShipVisual(m, movePlayer = false) {
+  _disembark(m,point) {
+    const player = this.level.player;
+    riderPoint(m,this.level.net?.myPid?.()||1,player.pos,0,point);
+    player.vel?.set(0, 0, 0);
+  }
+
+  _syncShipVisual(m, movePlayer = false, dt = 0) {
     const level = this.level;
-    if (SHIP_PHASES.indexOf(m.phase) >= SHIP_PHASES.indexOf('board')) {
-      if (m.crate.parent) m.crate.removeFromParent();
-    } else if (!m.crate.parent) level.scene.add(m.crate);
+    m.crate.visible=SHIP_PHASES.indexOf(m.phase)<SHIP_PHASES.indexOf('board');
 
     if (m.phase === 'find') {
       m.crate.position.set(m.boards.x, level.world.groundH(m.boards.x, m.boards.z) + 0.65, m.boards.z);
@@ -2302,25 +2638,13 @@ export class DynamicMissions {
       } else carrier = m.carrierPid === 1 ? level.player : level.players?.find((pl) => pl.pid === m.carrierPid);
       if (carrier) m.crate.position.set(carrier.pos.x, carrier.pos.y + 0.7, carrier.pos.z - 0.8);
     } else if (m.phase === 'repair') {
-      m.crate.position.set(m.dock.x + 3, m.waterY + 0.7, m.dock.z);
+      m.crate.position.set(m.dock.x + 3.41, m.waterY + 1.749, m.dock.z + 1.516);
     }
 
-    if (m.phase === 'sailing') this._setShipPosition(m, m.sailT, false, movePlayer);
-    else if (m.phase === 'returning') this._setShipPosition(m, m.sailT, true, movePlayer);
-    else {
-      const point = m.phase === 'rescue' || m.phase === 'return-board' ? m.shore : m.dock;
-      m.ship.position.set(point.x, m.waterY - 0.22, point.z);
-    }
-
-    if (m.phase !== 'returning') {
-      const unloaded = m.phase === 'unload' || m.state === 'done';
-      m.people.forEach((rig, i) => {
-        const x = (unloaded ? m.dock.x : m.shore.x) + 7;
-        const z = (unloaded ? m.dock.z : m.shore.z) - 2 + i * 2;
-        rig.group.position.set(x, level.world.groundH(x, z), z);
-        if (unloaded) setAnim(rig, 'cheer');
-      });
-    }
+    if (m.phase === 'sailing'||m.phase === 'returning') {
+      const t=this.mirror?sailingTime(m,dt):m.sailT;
+      this._setShipPosition(m,t,m.phase==='returning',movePlayer);
+    } else dockFerry(this.level,m);
   }
 
   _up_shiprescue(m, dt, input, allowControl) {
@@ -2345,7 +2669,7 @@ export class DynamicMissions {
       m.crate.position.set(carrier.pos.x, carrier.pos.y + 0.7, carrier.pos.z - 0.8);
       if (Math.hypot(carrier.pos.x - m.dock.x, carrier.pos.z - m.dock.z) < 4) {
         m.phase = 'repair'; m.title = t('Ремонтуй корабель 30 секунд');
-        m.crate.position.set(m.dock.x + 3, m.waterY + 0.7, m.dock.z);
+        m.crate.position.set(m.dock.x + 3.41, m.waterY + 1.749, m.dock.z + 1.516);
       }
       return;
     }
@@ -2360,7 +2684,7 @@ export class DynamicMissions {
       if (holders > 0) {
         m.repairProgress = Math.min(1, m.repairProgress + (dt * holders) / 30);
         if (m.repairProgress >= 1) {
-          level.scene.remove(m.crate); m.phase = 'board'; m.title = t('Залізь на корабель');
+          m.crate.visible=false; m.phase = 'board'; m.title = t('Залізь на корабель');
           level.bus.emit('toast', t('🚢 Корабель відремонтовано — час плисти по людей!'));
         }
       }
@@ -2383,10 +2707,11 @@ export class DynamicMissions {
       if (m.sailT >= 1) {
         if (m.phase === 'sailing') {
           m.phase = 'rescue'; m.title = t('Забери людей із берега');
-          if (hostRides) player.pos.set(m.shore.x + 5, level.world.groundH(m.shore.x + 5, m.shore.z), m.shore.z);
+          if (hostRides) this._disembark(m,m.shore);
         } else {
           m.phase = 'unload'; m.title = t('Висади людей на сушу');
-          if (hostRides) player.pos.set(m.dock.x + 5, level.world.groundH(m.dock.x + 5, m.dock.z), m.dock.z);
+          if (hostRides) this._disembark(m,m.dock);
+          dockFerry(level,m);
         }
       }
       return;
@@ -2400,6 +2725,7 @@ export class DynamicMissions {
       if (near(m.shore, 6)) this.prompt = { text: teamworkPrompt(t('Тримай {k} — забрати людей', { k: interactKey() }), holders), hold: true, progress: m.rescueProgress };
       if (holders > 0) {
         m.rescueProgress = Math.min(1, m.rescueProgress + (dt * holders) / 2);
+        dockFerry(level,m);
         if (m.rescueProgress >= 1) { m.phase = 'return-board'; m.title = t('Повернись на корабель із людьми'); }
       }
       return;
@@ -2413,12 +2739,8 @@ export class DynamicMissions {
       if (near(m.dock, 6)) this.prompt = { text: teamworkPrompt(t('Тримай {k} — висадити людей', { k: interactKey() }), holders), hold: true, progress: m.unloadProgress };
       if (holders > 0) {
         m.unloadProgress = Math.min(1, m.unloadProgress + (dt * holders) / 2);
+        dockFerry(level,m);
         if (m.unloadProgress >= 1) {
-          m.people.forEach((rig, i) => {
-            const x = m.dock.x + 7, z = m.dock.z - 2 + i * 2;
-            rig.group.position.set(x, level.world.groundH(x, z), z);
-            setAnim(rig, 'cheer');
-          });
           this._complete(m.id);
         }
       }
@@ -2524,6 +2846,7 @@ export class DynamicMissions {
           if (dungeon.collider) level.world.removeCollider(dungeon.collider);
         }
         this._spawnCastleDungeonEnemies(m);
+        this._stagePeople(m);
         m.beam = level.effects.makeBeam(dungeon.entranceX + 2, dungeon.entranceZ, 0x9b6bff, '🧙');
         level.bus.emit('toast', t('🔓 Прохід відкрито! У підземеллі 5 чаклунів і 11 камʼяних зомбі!'));
       }
@@ -2570,6 +2893,7 @@ export class DynamicMissions {
 
   _blastCastleGate(m) {
     const level = this.level;
+    level.audio.castleBell();
     const gate = level.world.castleGate || { x: m.site.x, z: m.site.z + m.site.r };
     level.scene.remove(m.explosive.mesh);
     if (level.world.destroyCastleGate) level.world.destroyCastleGate();
@@ -2658,16 +2982,7 @@ export class DynamicMissions {
 
   _rescueCastlePeople(m) {
     const level = this.level;
-    const dungeon = level.world.castleDungeon || { x: m.site.x, z: m.site.z };
-    const kinds = ['kid', 'granny', 'medic'];
-    kinds.forEach((kind, i) => {
-      const rig = makeCivilian(kind, level.rng);
-      const x = dungeon.x - 1.4 + i * 1.4;
-      const z = dungeon.z - 1.2;
-      rig.group.position.set(x, level.world.dungeonGroundH(x, z), z);
-      level.scene.add(rig.group);
-      this.civilians.push({ rig, kind, x, z, state: 'follow', angle: (i / kinds.length) * Math.PI * 2, cheerT: 2.5 });
-    });
+    this._releasePeople(m);
     m.phase = 'done';
     level.bus.emit('toast', t('🎉 Людей врятовано з підземелля!'));
     this._complete(m.id);
@@ -2678,38 +2993,47 @@ export class DynamicMissions {
     const { x, z } = m.site;
     const y = level.world.groundH(x, z);
     const group = new THREE.Group();
-    const wallM = toonMat(0x59616b);
-    const darkM = toonMat(0x252b33);
-    const roofM = toonMat(0x702f2f);
-    const toxicM = toonMat(0x76c442);
-    const body = new THREE.Mesh(new THREE.BoxGeometry(11, 5.5, 8), wallM);
-    body.position.y = 2.75;
-    body.castShadow = true;
-    group.add(body);
-    const roof = new THREE.Mesh(new THREE.ConeGeometry(7.2, 3.2, 4), roofM);
-    roof.position.y = 7.1;
-    roof.rotation.y = Math.PI / 4;
-    roof.castShadow = true;
-    group.add(roof);
-    const door = new THREE.Mesh(new THREE.BoxGeometry(3.2, 4.2, 0.35), darkM);
-    door.position.set(0, 2.1, 4.15);
-    group.add(door);
-    for (const side of [-1, 1]) {
-      const window = new THREE.Mesh(new THREE.BoxGeometry(1.8, 1.5, 0.3), toxicM);
-      window.position.set(side * 3.3, 3.3, 4.18);
-      group.add(window);
+    if(level.world.scenery?.name==='convoy'){
+      level.world.scenery.place(group,'plant',0,0,0,0,74);
+    }else{
+      const wallM = toonMat(0x59616b);
+      const darkM = toonMat(0x252b33);
+      const roofM = toonMat(0x702f2f);
+      const toxicM = toonMat(0x76c442);
+      const body = new THREE.Mesh(new THREE.BoxGeometry(11, 5.5, 8), wallM);
+      body.position.y = 2.75;
+      body.castShadow = true;
+      group.add(body);
+      const roof = new THREE.Mesh(new THREE.ConeGeometry(7.2, 3.2, 4), roofM);
+      roof.position.y = 7.1;
+      roof.rotation.y = Math.PI / 4;
+      roof.castShadow = true;
+      group.add(roof);
+      const door = new THREE.Mesh(new THREE.BoxGeometry(3.2, 4.2, 0.35), darkM);
+      door.position.set(0, 2.1, 4.15);
+      group.add(door);
+      for (const side of [-1, 1]) {
+        const window = new THREE.Mesh(new THREE.BoxGeometry(1.8, 1.5, 0.3), toxicM);
+        window.position.set(side * 3.3, 3.3, 4.18);
+        group.add(window);
+      }
+      const skull = new THREE.Mesh(new THREE.SphereGeometry(0.65, 10, 8), toonMat(0xd8d3bd));
+      skull.position.set(0, 6.1, 4.3);
+      group.add(skull);
     }
-    const skull = new THREE.Mesh(new THREE.SphereGeometry(0.65, 10, 8), toonMat(0xd8d3bd));
-    skull.position.set(0, 6.1, 4.3);
-    group.add(skull);
     group.position.set(x, y, z);
     level.scene.add(group);
     const collider = { x, z, r: 5.2, top: y + 8.8 };
     const occluder = { x, z, r: 5.4, h: y + 8.8 };
-    level.world.colliders.push(collider);
+    // Обходимо кути фасаду, а не врізаємося плечем у цеглу.
+    const corners=[];
+    for(const i of [-1,1])for(const j of [-1,1]){
+      corners.push({x:x+i*4.211,z:z+j*2.815,r:1.425,top:y+5.967});
+    }
+    level.world.colliders.push(collider,...corners);
     level.world.occluders.push(occluder);
     level.world._buildGrid();
-    return { group, collider, occluder, x, z, y, radius: 6.2 };
+    return { group, collider, corners, occluder, x, z, y, radius: 6.2 };
   }
 
   barracksHitTest(origin, dir, maxD) {
@@ -2738,12 +3062,13 @@ export class DynamicMissions {
       const radius = node.kind === 'wood' ? 1.15 : 1.45;
       const ox = origin.x - node.x, oy = origin.y - cy, oz = origin.z - node.z;
       const proj = ox * dir.x + oy * dir.y + oz * dir.z;
+      // Зблизька гравець уже в межах ресурсу. При русі до нього
+      // контакт негайний. Далекий край міг бути аж за сусіднім об’єктом.
+      if (proj > 0) continue;
       const disc = proj * proj - (ox * ox + oy * oy + oz * oz - radius * radius);
       if (disc < 0) continue;
-      const near = -proj - Math.sqrt(disc);
-      const far = -proj + Math.sqrt(disc);
-      const t = near >= 0 ? near : far;
-      if (t >= 0 && t <= maxD && (!best || t < best.t)) {
+      const t = Math.max(0, -proj - Math.sqrt(disc));
+      if (t <= maxD && (!best || t < best.t)) {
         best = { node, t, point: origin.clone().addScaledVector(dir, t) };
       }
     }
@@ -2753,6 +3078,10 @@ export class DynamicMissions {
   damageResource(node, point, tool) {
     const m = this.missions.find((mission) => mission.type === 'rebuild' && mission.state === 'active' && mission.phase === 'resources');
     if (!m || !node || node.done || (node.kind === 'wood' ? tool !== 'axe' : tool !== 'pickaxe')) return false;
+    if (this.mirror && this.sunny) {
+      this.level.net.sendUse('vnode', { i: m.points.indexOf(node) });
+      return true;
+    }
     node.hp--;
     node.mesh.rotation.z += node.kind === 'wood' ? 0.025 : 0;
     node.mesh.scale.setScalar(0.94 + node.hp * 0.015);
@@ -2761,6 +3090,7 @@ export class DynamicMissions {
     node.done = true;
     m[node.kind] += node.amount;
     this.level.scene.remove(node.mesh);
+    disposeObject(node.mesh);
     this.level.audio.checkpoint();
     if (m.iron >= m.required.iron && m.stone >= m.required.stone && m.wood >= m.required.wood) {
       m.phase = 'build';
@@ -2778,6 +3108,10 @@ export class DynamicMissions {
     if (!m) return false;
     const dmg = Math.max(0, Math.min(1000, Number(damage) || 0));
     if (!dmg) return false;
+    if(this.mirror){
+      this.level.net.reportDestructibleHit('plant',dmg);
+      return true;
+    }
     m.hp = Math.max(0, m.hp - dmg);
     m.title = t('Зламай казарму зомбі: {hp}/2500 HP', { hp: Math.ceil(m.hp) });
     const p = point || new THREE.Vector3(m.site.x, m.barracks.y + 3, m.site.z);
@@ -2795,12 +3129,19 @@ export class DynamicMissions {
     if (!m || !m.barracks || m.barracks.removed) return;
     m.barracks.removed = true;
     this.level.scene.remove(m.barracks.group);
+    disposeObject(m.barracks.group);
+    for(const c of m.barracks.corners){
+      const i=this.level.world.colliders.indexOf(c);
+      if(i>=0)this.level.world.colliders.splice(i,1);
+    }
     this.level.world.removeCollider(m.barracks.collider);
     const oi = this.level.world.occluders.indexOf(m.barracks.occluder);
     if (oi >= 0) this.level.world.occluders.splice(oi, 1);
   }
 
-  _up_barracks(m, dt) {
+  _up_barracks(m,dt,input,allowControl) {
+    shutdown(this,m,dt,input,allowControl);
+    if(m.destroyed||m.state!=='active')return;
     const alive = this.level.zombies.list.filter((z) => z.barracksSpawn && z.state !== 'dead' && !z.gone).length;
     if (alive >= 40) {
       m.spawnFastT = Math.min(2, Math.max(0.1, m.spawnFastT));
@@ -2853,6 +3194,14 @@ export class DynamicMissions {
       }
       return;
     }
+    if(m.rugs){
+      if(m.rugs.update(this)){
+        m.delivered=true;
+        level.bus.emit('toast',cfg.doneToast);
+        this._complete(m.id);
+      }
+      return;
+    }
     // усе зібрано — здача біля точки призначення (разом — швидше)
     const d = Math.hypot(player.pos.x - m.dest.x, player.pos.z - m.dest.z);
     let holders = 0;
@@ -2869,7 +3218,7 @@ export class DynamicMissions {
       if (m.deliverProgress >= 1 && !m.delivered) {
         m.delivered = true;
         // ⚱️ засідка з гробниці!
-        if (cfg.ambush) {
+        if (cfg.ambush && !this.missions.some(item=>item.ambush)) {
           this.pendingWaves.push({ t: 1.2, n: cfg.ambush, onlyWalkers: false, site: { x: m.dest.x, z: m.dest.z, r: 8 } });
         }
         level.bus.emit('toast', cfg.doneToast);
@@ -2887,6 +3236,7 @@ export class DynamicMissions {
     it.taken = true;
     m.found++;
     level.scene.remove(it.mesh);
+    disposeObject(it.mesh);
     level.netEv('fit', m.slotIndex, i);
     level.audio.pickup();
     level.effects.burst(new THREE.Vector3(it.x, it.y + 0.8, it.z), cfg.color, 8, { speed: 2.5, up: 3, life: 0.6 });
@@ -2905,19 +3255,45 @@ export class DynamicMissions {
     this._fetchTake(m, FETCH_CFG[m.type], i);
   }
 
+  useBalloon(pid, near) {
+    if(this.mirror)return;
+    const m=this.missions.find(item=>item.flight);
+    boarding(this.level,m,pid,near);
+  }
+
+  _regionalMotion(dt,input,allowControl) {
+    for(const m of this.missions) {
+      if(m.items)showRelics(m,this.level.player);
+      if(m.flight)animateFlight(this,m,dt,input,allowControl);
+      if(m.ship)animatePassengers(this.level,m,dt);
+      if(m.chests)for(const c of m.chests)if(c.opened&&c.lid.rotation.x<1.38)
+        c.lid.rotation.x=Math.min(1.38,c.lid.rotation.x+dt*4.8);
+      if(m.type==='convoy')updateConvoy(this.level,m);
+    }
+  }
+
+  turnGuardian(player,index,revision) {
+    this.missions.find(m=>m.type==='clear')?.finale?.turn(player,index,revision);
+  }
+
+  useLocalTask(player, index, revision) {
+    if (this.mirror || !player || player.health<=0) return;
+    this.missions.find(m=>m.type==='repair')?.challenge?.tap(player.pid,player.pos,index,revision);
+  }
+
+  useEntrance(player, index, revision) {
+    this.missions.find(m=>m.type==='rescue')?.entrance?.tap(player,index,revision);
+  }
+
   useBarn(pid, near) {
     const m = this.missions.find((x) => x.type === 'rescue' || (x.type === 'rebuild' && x.phase === 'musicians'));
     const opened = m && (m.type === 'rescue' ? m.opened : m.musiciansOpened);
-    if (!m || m.state !== 'active' || opened) return;
+    if (!m || m.state !== 'active' || opened || m.entrance) return;
     const door = this.level.world.barnDoorCollider;
     if (!near(door.x, door.z - 1, 3.6)) return;
-    if (m.type === 'rescue') {
-      m.opened = true;
-      m.openedT = 0;
-    } else {
-      m.musiciansOpened = true;
-      m.musiciansT = 0;
-    }
+    if (m.type === 'rescue') return this._releaseResidents(m);
+    m.musiciansOpened = true;
+    m.musiciansT = 0;
     this.level.world.openBarn();
     this.level.audio.door();
     this.spawnCivilians();
@@ -2926,7 +3302,7 @@ export class DynamicMissions {
 
   useCrate(pid, near) {
     const m = this.missions.find((x) => x.type === 'clear');
-    if (!m || m.state !== 'active' || !this.crateReady || m.crateOpenedT >= 0) return;
+    if (!m || m.finale || m.state !== 'active' || !this.crateReady || m.crateOpenedT >= 0) return;
     const wc = this.level.world.weaponCrate;
     if (!near(wc.x, wc.z, 3.8)) return;
     m.crateOpenedT = 0;
@@ -2996,21 +3372,58 @@ export class DynamicMissions {
       ]),
       t: 0,
     };
+    if(this.level.countryId==='ESP'||this.level.countryId==='POL'||this.level.world?.ridge){
+      this.civilians.forEach((c,i)=>out.c[i].push(Math.round(c.rig.group.position.y*100)/100));
+    }
+    if (this.sunny) {
+      // Той самий гість може отримати новий pid. Перераховуємо список
+      // одержувачів за актуальним складом і не передаємо мітки іншим гостям.
+      const guests = this.level.net?.session.roster;
+      out.village = this.missions.map(m => {
+        const recipients = [];
+        if (m.participants && guests) {
+          for (const [pid, entry] of guests) if (m.participants.has(entry.vtag)) recipients.push(pid);
+        }
+        return recipients;
+      });
+      this.civilians.forEach((c, i) => out.c[i].push(c.state === 'safe' ? 1 : 0));
+    }
     for (const m of this.missions) {
       const a = [m.state === 'done' ? 1 : 0];
-      if (m.type === 'rescue') a.push(m.opened ? 1 : 0);
-      else if (m.type === 'repair') a.push(Math.round(m.progress * 100) / 100);
-      else if (m.type === 'clear') a.push(this.crateReady ? 1 : 0);
+      if (m.type === 'rescue') {
+        a.push(m.opened ? 1 : 0);
+        if(m.entrance&&!m.opened)a.push(m.entrance.pack());
+      }
+      else if (m.type === 'repair') {
+        a.push(Math.round(m.progress * 1000) / 1000);
+        if (m.challenge) a.push(m.challenge.pack());
+      }
+      else if (m.type === 'clear') {
+        a.push(this.crateReady ? 1 : 0);
+        if(m.finale)a.push(m.finale.pack());
+        if(m.ambush)a.push(m.ambush.left,m.ambush.target.x,m.ambush.target.z);
+      }
       else if (m.type === 'collect') a.push(m.found);
       else if (m.type === 'defense' || m.type === 'fireworks') a.push(m.started ? 1 : 0, Math.round(m.timer * 10) / 10);
       else if (m.type === 'hunt') a.push(m.killed);
-      else if (m.type === 'nests') {
+      else if (m.nestList) {
         a.push(m.cleared);
         for (const n of m.nestList) a.push(Math.round(n.progress * 100) / 100);
+        a.push(m.nestList.reduce((mask,n,j)=>n.cleared?mask|(1<<j):mask,0));
       } else if (m.type === 'barracks') {
-        a.push(Math.max(0, Math.ceil(m.hp)));
+        a.push(Math.max(0,Math.ceil(m.hp)),m.switches||0,Math.round((m.shutdown||0)*1000));
       } else if (m.type === 'manor') {
         a.push(m.phase === 'rescue' ? 1 : 0, m.killed, Math.round(m.rescueProgress * 100) / 100);
+        if(m.started){
+          const roster=this.level.net?.session.roster;
+          // 0 — закрита скриня, 1 — відкрита без виплати гостю.
+          // Відповідність нового pid встановлює хост після повернення.
+          a.push(m.chests.map(c=>{
+            if(!c.opened)return 0;
+            if(c.owner&&roster)for(const [pid,r] of roster)if(c.owner===r.vtag)return pid;
+            return 1;
+          }));
+        }
       } else if (m.type === 'castle') {
         const regularLeft = m.guards.filter((z) => !z.castleKnight && z.state !== 'dead' && !z.gone).length;
         const knightLeft = m.guards.filter((z) => z.castleKnight && z.state !== 'dead' && !z.gone).length;
@@ -3029,15 +3442,22 @@ export class DynamicMissions {
           Math.round(m.repairProgress * 100) / 100,
           Math.round(m.rescueProgress * 100) / 100,
           Math.round(m.unloadProgress * 100) / 100,
-          Math.round(m.sailT * 100) / 100,
+          Math.round(m.sailT * 1000) / 1000,
           m.carrierPid || 0,
           m.riderMask || 0,
         );
+      } else if (this.sunny && m.type === 'rebuild') {
+        a.push(m.tools.reduce((mask, tool, i) => tool.taken ? mask | (1 << i) : mask, 0),
+          m.points.map(p => p.hp), Math.round(m.buildProgress * 1000), m.buildWaves,
+          m.rebuilt?.userData.settlementTier || 0);
       } else if (m.type === 'escort') a.push(m.started ? 1 : 0);
       else if (m.points) {
         a.push(m.activated);
         for (const p of m.points) a.push(p.done ? 1 : Math.round(p.progress * 100) / 100);
       } else if (m.items) a.push(m.found, m.delivered ? 1 : 0, Math.round(m.deliverProgress * 100) / 100);
+      if(m.flight)a.push(Math.round(m.flight.time*100),m.flight.riders);
+      if(m.rugs)a.push(m.rugs.pack());
+      if(m.type==='convoy')a.push(m.departure??-1);
       out.s.push(a);
     }
     const esc = this.missions.find((x) => x.type === 'escort');
@@ -3052,16 +3472,16 @@ export class DynamicMissions {
     const out = this.netState();
     for (const m of this.missions) {
       if (m.type === 'collect') out.sup = m.crates.map((c) => (c.taken ? 1 : 0));
-      if (m.type === 'nests') out.nst = m.nestList.map((n) => (n.cleared ? 1 : 0));
+      if (m.nestList) out.nst = m.nestList.map((n) => (n.cleared ? 1 : 0));
     }
     // v16: маски точок/предметів за слотами — для mid-join
-    out.actm = this.missions.map((m) => (m.points ? m.points.map((p) => (p.done ? 1 : 0)) : 0));
+    out.actm = this.missions.map((m) => (m.points && ACT_CFG[m.type] ? m.points.map((p) => (p.done ? 1 : 0)) : 0));
     out.fitm = this.missions.map((m) => (m.items ? m.items.map((it) => (it.taken ? 1 : 0)) : 0));
     return out;
   }
 
   // --- гість: застосувати стан зі снапшота ---
-  applyNet(ms) {
+  applyNet(ms, full = false) {
     const level = this.level;
     const wasUnlocked = this.bossUnlocked;
     this.allDone = !!ms.g[0];
@@ -3076,26 +3496,61 @@ export class DynamicMissions {
     ms.s.forEach((a, i) => {
       const m = this.missions[i];
       if (!m) return;
-      if (m.type === 'rescue') m.opened = !!a[1];
+      if (m.type === 'rescue') {
+        if (a[1]&&!m.opened) {
+          level.world.openBarn();
+          this.netBarnOpened(true);
+        } else if(!m.opened) m.entrance?.restore(a[2],full);
+      }
       else if (m.type === 'repair') {
         m.progress = a[1];
+        if (m.challenge) {
+          m.challenge.apply(a[2],full);
+          if(a[0])level.world.setTowerFixed();
+        }
         if (m.train && (a[0] || m.progress >= 1)) level.world.startRescueTrain();
       }
-      else if (m.type === 'clear') this.crateReady = !!a[1];
+      else if (m.type === 'clear') {
+        this.crateReady=!!a[1];
+        if(m.finale)m.finale.apply(a[2],full);
+        if(m.ambush && Number.isFinite(a[3])&&Number.isFinite(a[4])){
+          m.ambush.target={x:a[3],z:a[4]};
+          m.ambush.left=Math.max(0,Math.min(10,a[2]|0));
+          m.title=t('Відбий напад мумій · {n}/10',{n:10-m.ambush.left});
+        }
+      }
       else if (m.type === 'collect') m.found = a[1];
       else if (m.type === 'defense' || m.type === 'fireworks') { m.started = !!a[1]; m.timer = a[2]; }
       else if (m.type === 'hunt') m.killed = a[1];
-      else if (m.type === 'nests') {
-        m.cleared = a[1];
-        m.nestList.forEach((n, j) => { if (!n.cleared) n.progress = a[2 + j] || 0; });
+      else if (m.nestList) {
+        const mask=a[2+m.nestList.length]|0;
+        m.nestList.forEach((n,j)=>{
+          if(mask&(1<<j))this.netNestCleared(i,j,true);
+          else if(!n.cleared)n.progress=a[2+j]||0;
+        });
+        m.cleared=Math.max(m.cleared,a[1]|0);
       } else if (m.type === 'barracks') {
         m.hp = Math.max(0, Number(a[1]) || 0);
+        m.switches=Math.max(0,Math.min(3,a[2]|0));
+        m.shutdown=Math.max(0,Math.min(1,(a[3]|0)/1000));
+        paintFactory(m);
         m.title = t('Зламай казарму зомбі: {hp}/2500 HP', { hp: Math.ceil(m.hp) });
         if (m.hp <= 0) { m.destroyed = true; this._destroyBarracksVisual(m); }
       } else if (m.type === 'manor') {
         m.phase = a[1] ? 'rescue' : 'clear';
         m.killed = Number(a[2]) || 0;
         m.rescueProgress = Number(a[3]) || 0;
+        if(Array.isArray(a[4])){
+          this._activateManorMission(m);
+          const me=level.net?.myPid?.();
+          m.chests.forEach((c,j)=>{
+            const pid=a[4][j];
+            if(!(pid>0)||!Number.isInteger(pid))return;
+            this._openManorChest(m,c);
+            if(full)c.lid.rotation.x=1.38;
+            if(pid===me&&pid!==1)this._rewardManorChest(c);
+          });
+        }
         m.title = m.phase === 'rescue'
           ? t('Піднімися на 2 поверх і врятуй людей')
           : t('Зачисть маєток: {n}/120 зомбі', { n: m.killed });
@@ -3107,7 +3562,10 @@ export class DynamicMissions {
         m.dungeonLeft = Number(a[5]) || 0;
         m.dungeonTarget = Number.isFinite(a[6]) && Number.isFinite(a[7]) ? { x: a[6], z: a[7] } : null;
         if (phaseIndex >= 3 && level.world.destroyCastleGate) level.world.destroyCastleGate();
-        if (phaseIndex >= 4 && level.world.openCastleDungeon) level.world.openCastleDungeon();
+        if (phaseIndex >= 4 && level.world.openCastleDungeon) {
+          level.world.openCastleDungeon();
+          if(this.mirror)this._stagePeople(m);
+        }
         if (m.phase === 'fight') m.title = t('Зачисть замок: зомбі {z}/25 · лицарі {k}/5', { z: a[3] || 0, k: a[4] || 0 });
         else if (m.phase === 'dungeon') {
           m.title = t('Зачисть підземелля: вороги {n}/16', { n: 16 - m.dungeonLeft });
@@ -3126,6 +3584,7 @@ export class DynamicMissions {
           }
         }
       } else if (m.type === 'shiprescue') {
+        const previousPhase = m.phase;
         const phaseIndex = Math.max(0, Math.min(SHIP_PHASES.length - 1, Number(a[1]) || 0));
         m.phase = SHIP_PHASES[phaseIndex];
         m.repairProgress = Number(a[2]) || 0;
@@ -3144,16 +3603,28 @@ export class DynamicMissions {
         else if (m.phase === 'returning') m.title = t('Поверни людей на сушу');
         else m.title = t('Висади людей на сушу');
         this._syncShipVisual(m);
+        if (previousPhase !== m.phase && level.net && (m.riderMask & (1 << level.net.myPid()))) {
+          if (m.phase === 'rescue') this._disembark(m,m.shore);
+          if (m.phase === 'unload') this._disembark(m,m.dock);
+        }
+      } else if (this.sunny && m.type === 'rebuild') {
+        this._applyVillageBuild(m, a, full);
       } else if (m.type === 'escort') {
         if (a[1] && !m.started) { m.started = true; if (!m.traveler) this._spawnTraveler(m); }
         else if (!a[1]) { m.started = false; this._removeTraveler(m); }
       } else if (m.points) {
         m.activated = a[1];
+        if(m.type==='convoy'&&a[2+m.points.length]>=0)m.departure=a[2+m.points.length];
         m.points.forEach((p, j) => { if (!p.done) p.progress = a[2 + j] || 0; });
       } else if (m.items) {
         m.found = a[1];
         m.delivered = !!a[2];
         m.deliverProgress = a[3] || 0;
+        if(m.flight) {
+          syncFlight(level,m,a[4],a[5]);
+        }
+        if(m.rugs)m.rugs.apply(a[4]);
+        if(m.delivered&&m.type==='tomb')level.world.art?.toggle('tomb',true,full);
       }
     });
     // мандрівник: ціль для плавного руху
@@ -3166,10 +3637,68 @@ export class DynamicMissions {
       this._removeTraveler(esc);
     }
     this._civNet = ms.c || [];
+    if (!this.sunny && this._civNet.length && this.get('rescue')?.opened && !this.civilians.length) {
+      this.netBarnOpened(true);
+    }
+    if(this.mirror&&this._civNet.length>this.civilians.length){
+      const late=this.get('castle')||this.get('manor');
+      if(late?.state==='done')this._releasePeople(late);
+    }
+    if (this.sunny) {
+      if (this.get('rescue').opened && !this.civilians.length) this.netBarnOpened(true);
+      const pid = level.net?.myPid();
+      ms.s.forEach((a, i) => {
+        const m = this.missions[i];
+        if (!m || !a[0]) return;
+        // Перший знімок після обриву може випередити hello. Етап уже
+        // завершений, а право на нагороду з'явиться з наступним знімком.
+        if (m.state !== 'done') this.netMissionDone(i, 0, m.type, true);
+        const paid = Array.isArray(ms.village?.[i]) && ms.village[i].includes(pid);
+        if (paid && this._claimVillageStage(m)) this._payGuest(m, m.reward);
+      });
+      this.civilians.forEach((c, i) => {
+        const pos = this._civNet[i];
+        if (!pos) return;
+        c.state = pos[3] ? 'safe' : 'evacuating';
+        if (full) {
+          c.x = pos[0]; c.z = pos[1];
+          c.rig.group.position.set(c.x, level.world.walkH(c.x, c.z), c.z);
+        }
+      });
+      this.sunny.story._syncObjectiveStates();
+    }
+  }
+
+  _applyVillageBuild(m, a, full) {
+    const clamp = (n, max) => Math.min(max, Math.max(0, n | 0));
+    m.tools.forEach((tool, i) => {
+      if (a[1] & (1 << i)) this._takeTool(m, tool, full);
+    });
+    for (const [i, node] of m.points.entries()) {
+      const hp = clamp(a[2]?.[i] ?? 4, 4);
+      if (node.done || hp >= node.hp) continue;
+      node.hp = hp;
+      node.mesh.scale.setScalar(0.94 + hp * 0.015);
+      if (!hp) {
+        node.done = true;
+        m[node.kind] += node.amount;
+        this.level.scene.remove(node.mesh);
+        disposeObject(node.mesh);
+      }
+    }
+    m.buildProgress = clamp(a[3], 1000) / 1000;
+    m.buildWaves = clamp(a[4], 3);
+    const tier = clamp(a[5], 3);
+    if (tier && m.rebuilt?.userData.settlementTier !== tier) m.rebuilt = this._makeCityCenter(m, tier);
+    if (a[0] || m.state === 'done') m.phase = 'done';
+    else if (m.points.every(node => node.done)) {
+      m.phase = 'build';
+      if (m.dest.ring) m.dest.ring.visible = m.dest.icon.visible = true;
+    }
   }
 
   applyNetFull(ms) {
-    this.applyNet(ms);
+    this.applyNet(ms, true);
     ms.s.forEach((a, i) => {
       const m = this.missions[i];
       if (m && a[0] && m.state !== 'done') this.netMissionDone(i, 0, m.type, true);
@@ -3183,15 +3712,10 @@ export class DynamicMissions {
         }
       });
     }
-    const nests = this.missions.find((x) => x.type === 'nests');
-    if (nests && ms.nst) {
-      ms.nst.forEach((cl, i) => {
-        if (cl && !nests.nestList[i].cleared) {
-          nests.nestList[i].cleared = true;
-          this.level.scene.remove(nests.nestList[i].mesh);
-        }
-      });
-    }
+    const nests = this.missions.find(x=>x.nestList);
+    if(nests&&ms.nst)ms.nst.forEach((done,i)=>{
+      if(done)this.netNestCleared(nests.slotIndex,i,true);
+    });
     const rescue = this.missions.find((x) => x.type === 'rescue');
     if (rescue && rescue.opened) this.netBarnOpened(true);
     // v16: mid-join — позначаємо вже активовані точки і забрані предмети
@@ -3212,14 +3736,17 @@ export class DynamicMissions {
   // --- гість: дискретні події ---
   netBarnOpened(silent = false) {
     const m = this.missions.find((x) => x.type === 'rescue' || (x.type === 'rebuild' && x.phase === 'musicians'));
-    if (m?.type === 'rescue') m.opened = true;
+    if (m?.type === 'rescue') {
+      m.opened = true;
+      m.entrance?.refresh();
+    }
     if (m?.type === 'rebuild') {
       m.musiciansOpened = true;
       m.phase = 'tools';
       m.title = t('Знайди сокиру й кірку');
     }
-    if (!this.civilians.length) this.spawnCivilians();
-    if (!silent) this.level.bus.emit('toast', t('Людей врятовано! Медик лікуватиме вас поблизу 💚'));
+    if (!this.civilians.length) this.spawnCivilians(silent);
+    if (!silent) this.level.bus.emit('toast',this.level.countryId==='ESP' ? t('Музиканти врятовані! Тепер удар у святковий дзвін.') : t('Людей врятовано! Медик лікуватиме вас поблизу 💚'));
   }
 
   netSupplyTaken(slot, i, byPid) {
@@ -3234,14 +3761,16 @@ export class DynamicMissions {
     this.level.effects.burst(new THREE.Vector3(c.x, c.y + 0.8, c.z), 0x4cff7a, 8, { speed: 2.5, up: 3, life: 0.6 });
   }
 
-  netNestCleared(slot, i) {
+  netNestCleared(slot, i, silent=false) {
     const m = this.missions[slot];
-    if (!m || m.type !== 'nests') return;
+    if (!m?.nestList) return;
     const n = m.nestList[i];
     if (!n || n.cleared) return;
     n.cleared = true;
     m.cleared = m.nestList.filter((x) => x.cleared).length;
     this.level.scene.remove(n.mesh);
+    disposeObject(n.mesh);
+    if(silent)return;
     this.level.audio.shieldBreak();
     this.level.effects.burst(new THREE.Vector3(n.x, n.y + 1, n.z), 0x8d3bbd, 16, { speed: 4, up: 4, life: 0.8, size: 1.2 });
   }
@@ -3255,6 +3784,7 @@ export class DynamicMissions {
     const cfg = ACT_CFG[m.type];
     p.done = true;
     m.activated = m.points.filter((x) => x.done).length;
+    if(m.type==='bonfire')p.lamp.visible=true;
     p.lamp.material.color.set(cfg.color);
     if (!silent) {
       // гість: кожна активована точка — чекпойнт; фінальний джингл дасть netMissionDone
@@ -3272,16 +3802,38 @@ export class DynamicMissions {
     it.taken = true;
     m.found = m.items.filter((x) => x.taken).length;
     this.level.scene.remove(it.mesh);
+    disposeObject(it.mesh);
     if (!silent) {
       this.level.audio.pickup();
       this.level.effects.burst(new THREE.Vector3(it.x, it.y + 0.8, it.z), FETCH_CFG[m.type].color, 8, { speed: 2.5, up: 3, life: 0.6 });
     }
   }
 
+  _payGuest(m, reward) {
+    if (reward) this.level.addCoins(reward);
+    this.level.audio.mission();
+    this.level.bus.emit('missionDone', m);
+  }
+
   netMissionDone(slot, reward, type, silent = false) {
     const m = this.missions[slot];
     if (!m || m.state === 'done') return;
+    if (this.sunny) {
+      if (type !== m.type) return;
+      silent = true; // виплату підтверджує тільки список учасників у знімку
+      if (type === 'rebuild') m.phase = 'done';
+    }
+    if(m.ship){m.phase='unload';m.unloadProgress=1;this._syncShipVisual(m)}
     m.state = 'done';
+    m.entrance?.refresh();
+    // Подія завершення інколи приходить раніше за знімок. Друга
+    // взаємодія (посадка у кошик) має бути доступна вже в цьому кадрі.
+    if(m.items)m.delivered=true;
+    m.rugs?.finish();
+    if (m.type==='manor') this.level.world.art?.toggle('salon',true,silent);
+    if (m.type==='tomb') this.level.world.art?.toggle('tomb',true,silent);
+    if (m.finale) {m.finale.refresh(silent);this.level.world.openCrate()}
+    if (m.challenge) { this.level.world.setTowerFixed(); m.challenge.refresh(); }
     if (type === 'barracks') { m.hp = 0; m.destroyed = true; this._destroyBarracksVisual(m); }
     if (m.beam) { m.beam.remove(); m.beam = null; }
     if (m.zone) { this.level.scene.remove(m.zone.ring); m.zone = null; }
@@ -3291,11 +3843,12 @@ export class DynamicMissions {
       m.dest.ring = null;
     }
     if (!silent) {
-      if (reward) this.level.addCoins(reward);
-      this.level.audio.mission();
-      this.level.bus.emit('missionDone', m);
+      this._payGuest(m, reward);
       // нагорода країни за зачистку складу — усім гравцям
-      if (type === 'clear') this.level.game.unlockWeapon(this.level.country.weaponReward);
+      if (type==='clear'){
+        if(this.level.country.weaponReward)this.level.game.unlockWeapon(this.level.country.weaponReward);
+        else if(m.finale)this.level.addCoins(this.level.country.coinReward||120);
+      }
     } else if (type === 'clear' && this.level.country.weaponReward) {
       // mid-join: гість приєднався ПІСЛЯ зачистки складу — тихо видаємо нагороду-зброю
       // в його сейв і руки (без тосту/монет/перемикання), щоб не втратив постійну нагороду
@@ -3318,13 +3871,20 @@ export class DynamicMissions {
     if (net) net.holdE = false;
 
     this._updateBeams(dt);
+    this._regionalMotion(dt,input,allowControl);
 
     const near = (x, z, r) => Math.hypot(player.pos.x - x, player.pos.z - z) < r;
     let pressE = allowControl && input.pressed('KeyE');
 
     for (const m of this.missions) {
+      if(m.type==='manor'&&m.started){
+        this._updateManorChests(m,input,allowControl);
+        pressE=allowControl&&input.pressed('KeyE');
+      }
       if (m.state !== 'active') continue;
-      if (m.type === 'rebuild') {
+      if (m.type === 'rebuild' && this.sunny) {
+        this._up_rebuild(m, dt, input, allowControl);
+      } else if (m.type === 'rebuild') {
         if (m.phase === 'musicians') {
           const door = level.world.barnDoorCollider;
           if (near(door.x, door.z - 1, 3.2)) {
@@ -3339,12 +3899,22 @@ export class DynamicMissions {
           }
         }
       } else if (m.type === 'rescue' && !m.opened) {
+        if(m.entrance){
+          m.entrance.update(this,dt,input,allowControl);
+          pressE=allowControl&&input.pressed('KeyE');
+          continue;
+        }
         const door = level.world.barnDoorCollider;
         if (near(door.x, door.z - 1, 3.2)) {
-          this.prompt = { text: t('Натисни {k} — відчини хлів', { k: interactKey() }), hold: false };
+          this.prompt={text:rescueCue(level.countryId),hold:false};
           if (pressE) { net.sendUse('barn'); input.justPressed.delete('KeyE'); pressE = false; }
         }
       } else if (m.type === 'repair') {
+        if (m.challenge) {
+          m.challenge.update(this,dt,input,allowControl);
+          pressE=allowControl&&input.pressed('KeyE');
+          continue;
+        }
         const rp = m.repairPoint || level.world.repairPoint;
         if (near(rp.x, rp.z, 3.6)) {
           this.prompt = {
@@ -3356,6 +3926,11 @@ export class DynamicMissions {
           if (net) net.holdE = true;
         }
       } else if (m.type === 'clear') {
+        if(m.finale){
+          m.finale.update(this,dt,input,allowControl);
+          pressE=allowControl&&input.pressed('KeyE');
+          continue;
+        }
         if (this.crateReady) {
           const wc = level.world.weaponCrate;
           if (near(wc.x, wc.z, 3.4)) {
@@ -3376,15 +3951,20 @@ export class DynamicMissions {
         }
       } else if (m.type === 'defense' || m.type === 'fireworks') {
         m.zone.ring.material.opacity = 0.35 + Math.sin(performance.now() / 300) * 0.2;
-        if (m.started && !near(m.zone.x, m.zone.z, m.zone.r)) {
-          this.prompt = { text: t('🛡️ Повернись у синє коло — тримайте оборону!'), hold: false };
+        if (this.sunny && this.civilians.length && this.sunny.safe < 3) {
+          this.prompt = { text: t('Люди йдуть на площу · {n}/3', { n: this.sunny.safe }), hold: false };
+        } else if (m.started && !near(m.zone.x, m.zone.z, m.zone.r)
+            && (!m.optional || (!this.prompt&&near(m.zone.x,m.zone.z,m.zone.r+9)))) {
+          this.prompt = { text: t('🛡️ Повернись у синє коло — тримайте оборону!'),control:'move',hold:false };
         }
-      } else if (m.type === 'nests') {
+      } else if (m.nestList) {
         for (const n of m.nestList) {
           if (n.cleared) continue;
-          n.pod.scale.y = 1.25 + Math.sin(performance.now() / 350 + n.x) * 0.07;
+          paintStation(n);
           if (near(n.x, n.z, 3.8)) {
-            this.prompt = { text: t('🟣 Тримай {k} — знешкодь гніздо', { k: interactKey() }), hold: true, progress: n.progress };
+            this.prompt = {text:m.type==='bases'
+              ?t('🏚️ Тримай {k} — знищ зомбі-базу',{k:interactKey()})
+              :t('🟣 Тримай {k} — знешкодь гніздо',{k:interactKey()}),hold:true,progress:n.progress};
             if (net) net.holdE = true;
             break;
           }
@@ -3396,7 +3976,7 @@ export class DynamicMissions {
         }
       } else if (m.type === 'shiprescue') {
         const rides = !!(m.riderMask & (1 << net.myPid()));
-        this._syncShipVisual(m, rides && (m.phase === 'sailing' || m.phase === 'returning'));
+        this._syncShipVisual(m, rides && (m.phase === 'sailing' || m.phase === 'returning'),dt);
         if (m.phase === 'find') {
           m.crate.rotation.y += dt * 0.7;
           if (near(m.boards.x, m.boards.z, 3.5)) {
@@ -3419,7 +3999,10 @@ export class DynamicMissions {
           this.prompt = { text: t('Тримай {k} — висадити людей', { k: interactKey() }), hold: true, progress: m.unloadProgress };
           net.holdE = true;
         }
+      } else if(m.type==='barracks'){
+        shutdown(this,m,dt,input,allowControl);
       } else if (m.type === 'manor' && m.phase === 'rescue') {
+        this._stagePeople(m);
         const target = level.world.zombieManor.hostage;
         if (near(target.x, target.z, 4) && Math.abs(player.pos.y - target.y) < 2.5) {
           this.prompt = { text: t('Тримай {k} — звільни людей', { k: interactKey() }), hold: true, progress: m.rescueProgress };
@@ -3458,6 +4041,8 @@ export class DynamicMissions {
               break;
             }
           }
+        } else if(m.rugs){
+          m.rugs.update(this);
         } else if (near(m.dest.x, m.dest.z, m.dest.r)) {
           this.prompt = { text: cfg.deliverPrompt, hold: true, progress: m.deliverProgress };
           if (net) net.holdE = true;
@@ -3477,16 +4062,12 @@ export class DynamicMissions {
         if (d > 0.2) c.rig.group.rotation.y = Math.atan2(-dx, -dz);
         setAnim(c.rig, ['idle', 'walk', 'run', 'cheer'][t[2]] || 'idle');
         if (t[2] === 1 || t[2] === 2) c.rig.anim.speed = t[2] === 2 ? 5 : 3.4;
-        c.rig.group.position.set(c.x, level.world.groundH(c.x, c.z), c.z);
+        const layer=!this.sunny&&Number.isFinite(t[3]);
+        c.y=layer&&!level.world.ridge?t[3]:standingHeight(level.world,c.x,c.z,layer?t[3]:c.y);
+        c.rig.group.position.set(c.x,c.y,c.z);
         updateRig(c.rig, dt);
       });
-      // медик лікує і гостя — локально, як у соло
-      const medic = this.civilians.find((c) => c.kind === 'medic');
-      if (medic && player.health > 0 && player.health < player.maxHealth) {
-        if (Math.hypot(medic.x - player.pos.x, medic.z - player.pos.z) < 9) {
-          player.heal(3.2 * dt);
-        }
-      }
+      // Хост рахує лікування для всіх країн і надсилає гостю healed.
     }
 
     // мандрівник

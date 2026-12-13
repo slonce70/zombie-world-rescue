@@ -13,7 +13,7 @@ const SHARD_TOTAL = Number(process.env.SHARD_TOTAL || 1);
 const SHARD_INDEX = Number(process.env.SHARD_INDEX || 0);
 const DEDICATED = new Set([
   'cloudsave.mjs', 'e2e.mjs', 'i18n.mjs', 'save-migration.mjs', 'smoke.mjs',
-  'version-check.mjs', 'version-sync.mjs',
+  'version-check.mjs', 'version-sync.mjs', 'pwa-upgrade.mjs', // окрема джоба з історією v782 і dist
 ]);
 const RUNNERS = new Set(['quick-release.mjs', 'release.mjs']);
 

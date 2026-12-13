@@ -18,6 +18,9 @@ export class SaveUI {
 
   _wire() {
     const g = this.game;
+    g.cloud.onConflict = () => {
+      if (!this._pending && document.getElementById('overlay-progress').classList.contains('show')) this._renderStatus();
+    };
     document.getElementById('btn-progress').addEventListener('click', () => {
       g.audio.click();
       document.getElementById('cloud-code').textContent = '';
@@ -87,13 +90,7 @@ export class SaveUI {
 
     document.getElementById('btn-save-export').addEventListener('click', () => {
       g.audio.click();
-      const blob = new Blob([JSON.stringify(g.save)], { type: 'application/json' });
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = 'zr-progres.json';
-      a.click();
-      URL.revokeObjectURL(a.href);
-      this._status(t('⬇️ Файл збережено — поклади його в надійне місце'));
+      this._download(g.save, 'zr-progres.json');
     });
 
     const fileInput = document.getElementById('save-file-input');
@@ -117,14 +114,72 @@ export class SaveUI {
     });
   }
 
+  _download(save, filename) {
+    const blob = new Blob([JSON.stringify(save)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(a.href);
+    this._status(t('⬇️ Файл збережено — поклади його в надійне місце'));
+  }
+
+  // Дві копії можна зберегти у файл ще до вибору. Обидві кнопки заміни
+  // використовують те саме попередження з конкретними втратами, що й переїзд.
+  _renderConflict() {
+    this._comparison?.remove();
+    const { cloud, save, audio } = this.game;
+    const conflict = cloud.conflict;
+    if (!conflict) return;
+    const panel = this._comparison = document.createElement('section');
+    panel.id = 'progress-conflict';
+    panel.className = 'transfer-step';
+    const add = (parent, tag, klass, text) => {
+      const el = document.createElement(tag);
+      el.className = klass;
+      el.textContent = text;
+      parent.appendChild(el);
+      return el;
+    };
+    add(panel, 'h3', 'step-title', t('ДВІ ВЕРСІЇ ГРИ'));
+    add(panel, 'p', 'step-text', t('Обери одну гру для обох пристроїв. Перед вибором можеш зберегти кожну копію у файл.'));
+    for (const side of ['local', 'cloud']) {
+      const local = side === 'local';
+      const copy = local ? save : conflict.save;
+      const stats = progressLoss(copy);
+      const label = local ? t('На цьому пристрої') : t('У хмарі');
+      const summary = add(panel, 'p', 'step-text', `${label} · 🌍 ${stats.countries} · ⭐ ${stats.stars} · 🪙 ${stats.coins} · 🐾 ${stats.pets.length}`);
+      summary.id = 'conflict-' + side;
+      const row = add(panel, 'div', 'progress-row', '');
+      const choose = add(row, 'button', 'btn', local ? t('Залишити гру з пристрою') : t('Залишити гру з хмари'));
+      choose.id = 'btn-conflict-' + side;
+      choose.setAttribute('aria-describedby', summary.id);
+      choose.onclick = () => {
+        audio.click();
+        const ask = local ? t('Замінити гру в хмарі копією з цього пристрою?') : t('Замінити гру на цьому пристрої копією з хмари?');
+        this._askOverwrite(ask, async () => {
+          for (const btn of panel.querySelectorAll('button')) btn.disabled = true;
+          this._status(t('☁️ Синхронізую з хмарою…'));
+          await cloud.resolveConflict(side, conflict);
+          this._renderStatus();
+        }, local ? conflict.save : null);
+      };
+      const download = add(row, 'button', 'btn', t('⬇️ Копія у файл'));
+      download.id = 'btn-copy-' + side;
+      download.setAttribute('aria-label', label + ' · ' + download.textContent);
+      download.onclick = () => this._download(copy, `zr-${side}.json`);
+    }
+    document.getElementById('progress-steps').prepend(panel);
+  }
+
   // 🐾 «які пети» — саме імена, а не кількість: дитині шкода Дружка, а не «3 шт.»
   _petNames(ids) {
     return ids.map((id) => (PETS[id] ? `${PETS[id].icon} ${PETS[id].name}` : id)).join(', ');
   }
 
   // Рядки втрати: тільки те, що в цьому сейві справді є.
-  _lossLines() {
-    const loss = progressLoss(this.game.save);
+  _lossLines(save = this.game.save) {
+    const loss = progressLoss(save);
     const lines = [];
     if (loss.countries > 0) lines.push(t('🌍 Звільнені країни: {n}', { n: loss.countries }));
     if (loss.coins > 0) lines.push(t('🪙 Монети: {n}', { n: loss.coins }));
@@ -135,11 +190,16 @@ export class SaveUI {
   }
 
   // Крок-попередження. Якщо втрачати нічого — заміна йде одразу, без зайвого страху.
-  _askOverwrite(ask, run) {
-    if (!saveHasProgress(this.game.save)) { run(); return; }
+  _askOverwrite(ask, run, replacingCloud = null) {
+    if (!replacingCloud && !saveHasProgress(this.game.save)) { run(); return; }
+    if (replacingCloud) {
+      const text = document.querySelector('#progress-warn .warn-text');
+      this._originalWarning = text.textContent;
+      text.textContent = t('Якщо залишити гру з цього пристрою, з хмарної копії зникне цей прогрес.');
+    }
     const list = document.getElementById('progress-warn-list');
     list.textContent = '';
-    for (const line of this._lossLines()) {
+    for (const line of this._lossLines(replacingCloud || this.game.save)) {
       const li = document.createElement('li');
       li.textContent = line;
       list.appendChild(li);
@@ -157,6 +217,10 @@ export class SaveUI {
   }
 
   _hideWarn() {
+    if (this._originalWarning) {
+      document.querySelector('#progress-warn .warn-text').textContent = this._originalWarning;
+      this._originalWarning = null;
+    }
     this._pending = null;
     document.getElementById('progress-warn').hidden = true;
     document.getElementById('progress-steps').hidden = false;
@@ -166,10 +230,10 @@ export class SaveUI {
     document.getElementById('cloud-status').textContent = text;
   }
 
-  // оновлює ЛИШЕ рядок статусу: викликається і асинхронно після пуша,
-  // тому не сміє чіпати поле вводу коду (гонка з користувачем)
+  // Після запиту оновлюємо тільки статус і порівняння, зберігаємо набраний код.
   _renderStatus() {
     const g = this.game;
+    this._renderConflict();
     if (!g.cloud.enabled) { this._status(t('☁️ Хмара вимкнена (тестовий режим)')); return; }
     if (g.cloud.lastFailTs && g.cloud.lastFailTs >= g.cloud.lastOkTs) {
       if (g.cloud.lastFailStatus === 429) {

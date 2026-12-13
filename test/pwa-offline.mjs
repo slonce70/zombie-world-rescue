@@ -46,7 +46,7 @@ check(progressState.menuClosed && progressState.progress && /Хмара|Cloud|х
   'offline progress/save surface opens', JSON.stringify(progressState));
 
 await page.evaluate(() => document.querySelector('[data-close="overlay-progress"]').click());
-await page.evaluate(() => window.__game.startLevel('UKR'));
+await page.locator('#globe-beacon').click();
 await page.waitForFunction(() => window.__game && window.__game.state === 'level' && window.__game.level && window.__game.level.countryId === 'UKR',
   null, { timeout: 30000 });
 const levelState = await page.evaluate(() => window.__game.test.state());

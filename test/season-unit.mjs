@@ -9,7 +9,9 @@ const src = readFileSync(new URL('season.js', root), 'utf8')
   .replace("from './net/cloudsave.js'", "from './_cloud.mjs'");
 
 const asData = (code) => 'data:text/javascript;base64,' + Buffer.from(code).toString('base64');
+const campaign = ['UKR', 'POL', 'DEU', 'FRA', 'ESP', 'PRT', 'ITA', 'TUR', 'SWE', 'EGY', 'JPN', 'CHN'];
 const resolved = src
+  .replace('./countries.js', asData(`export const CAMPAIGN_ORDER = ${JSON.stringify(campaign)};`))
   .replace('./_i18n.mjs', asData('export const t = (s, p) => (p ? s.replace(/\\{(\\w+)\\}/g, (_, k) => p[k]) : s);'))
   .replace('./_cloud.mjs', asData('export const liberatedCount = (l = {}) => Object.keys(l || {}).filter((id) => l[id]).length;'));
 const season = await import(asData(resolved));
@@ -144,6 +146,82 @@ test('old save without carry keeps working', () => {
   assert.equal(state.index, 0);
   assert.ok(Array.isArray(save.season.carry), 'carry добудовано без втрати сезону');
   assert.deepEqual(save.season.claimed, []);
+});
+
+test('after the campaign, repeat a rescue and collect the camp thank-you without retroactive credit', () => {
+  const week = W + SEASON_WEEKS * 3;
+  const all = Object.fromEntries(campaign.map((id) => [id, true]));
+  const save = {
+    liberated: { ...all, MOON: true }, friends: all,
+    missionRuns: { UKR: 3 }, friendThanks: '2026-11-30',
+    // Стара версія вже відкрила сезон 4 із двома недосяжними сходинками.
+    season: { i: 3, base: { country1: 13, friend1: 12 }, claimed: ['bank1'] },
+  };
+  const initial = seasonState(save, week);
+  assert.equal(initial.steps.length, SEASON_STEPS);
+  assert.ok(initial.steps.find((s) => s.id === 'bank1').claimed);
+  assert.equal(initial.claimable, 0);
+  assert.ok(initial.steps.some((s) => s.title.includes('Базі')));
+  assert.ok(initial.steps.at(-1).title.includes('кампанії'));
+  const restored = JSON.parse(JSON.stringify(save));
+  restored.missionRuns.MOON = 1;
+  assert.equal(seasonState(restored, week).claimable, 0, 'Місяць поза кампанією');
+  restored.missionRuns.UKR++;
+  restored.friendThanks = '2026-12-01';
+  const completed = seasonState(restored, week);
+  assert.equal(completed.claimable, 2);
+  const final = completed.steps.at(-1);
+  assert.equal(claimSeasonStep(restored, week, final.id).title, 'season_hero');
+  assert.equal(claimSeasonStep(restored, week, final.id), null);
+  const next = seasonState(restored, week + SEASON_WEEKS);
+  assert.equal(next.claimable, 1);
+  assert.ok(next.next.carried && next.next.title.includes('Базі'));
+});
+
+test('the last new country and last rescued friend keep their original steps', () => {
+  const week = W + SEASON_WEEKS * 3;
+  const partial = Object.fromEntries(campaign.slice(1).map((id) => [id, true]));
+  const save = { liberated: { ...partial, MOON: true }, friends: { ...partial } };
+  ensureSeason(save, week);
+  save.liberated.UKR = true;
+  save.friends.UKR = true;
+  const state = seasonState(save, week);
+  assert.equal(state.claimable, 2);
+  assert.ok(claimSeasonStep(save, week, 'country1'));
+  assert.ok(claimSeasonStep(save, week, 'friend1'));
+  assert.equal(seasonState(save, week).claimable, 0);
+});
+
+test('earning the same step twice in different seasons preserves both rewards', () => {
+  const save = { modeWins: {} };
+  const common = seasonSteps(0).find((a) => a.mode && seasonSteps(1).includes(a));
+  ensureSeason(save, W);
+  save.modeWins[common.mode] = common.target;
+  ensureSeason(save, W + SEASON_WEEKS);
+  save.modeWins[common.mode] += common.target;
+  const week = W + SEASON_WEEKS * 2;
+  const carried = seasonState(save, week).steps.filter((s) => s.carried);
+  assert.equal(carried.length, 2);
+  assert.notEqual(carried[0].id, carried[1].id);
+  for (const step of carried) {
+    assert.equal(claimSeasonStep(save, week, step.id).crystals, stepReward(step.i).crystals);
+    assert.equal(claimSeasonStep(save, week, step.id), null);
+  }
+  assert.equal(seasonState(save, week).claimable, 0);
+});
+
+test('legacy carried rewards keep their key and coexist with the same current step', () => {
+  const save = {
+    modeWins: { knockout: 1 },
+    season: { i: 0, base: { knockout1: 0 }, claimed: [], carry: [null, { id: 'knockout1', s: 11 }] },
+  };
+  const week = W + SEASON_WEEKS;
+  const state = seasonState(save, week);
+  assert.equal(state.claimable, 2);
+  assert.equal(claimSeasonStep(save, week, 'carry:knockout1').title, 'season_hero');
+  assert.equal(claimSeasonStep(save, week, 'carry:knockout1'), null);
+  assert.equal(claimSeasonStep(save, week, 'carry:0:knockout1').step, 0);
+  assert.equal(seasonState(save, week).claimable, 0);
 });
 
 test('rewards grow and the last step carries the season title', () => {
