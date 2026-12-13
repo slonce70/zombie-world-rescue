@@ -590,7 +590,10 @@ export class Lobby {
   }
 
   _prune(now) {
-    for (const [cid, p] of this.players) if (now - p.ts > LOBBY_TTL) this.players.delete(cid);
+    for (const [cid, p] of this.players) if (now - p.ts > LOBBY_TTL) {
+      this.players.delete(cid);
+      this.profiles.delete(cid);
+    }
     for (const [code, r] of this.rooms) if (now - r.ts > LOBBY_TTL) this.rooms.delete(code);
     // жорстка стеля: якщо після прибирання простроченого мапа все одно завелика
     // (флуд унікальними cid у межах TTL) — викидаємо найстаріші записи

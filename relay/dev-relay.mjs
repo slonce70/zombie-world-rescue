@@ -125,7 +125,10 @@ function recordSaved(now, cid, raw) {
 // cid — лише того, хто питає (тобто тільки на /lobby/ping): звідси прапорець me
 // на його власному рядку дуелі. Дзеркало _view у Lobby DO.
 function lobbyView(now, cid) {
-  for (const [cid, p] of lobbyPlayers) if (now - p.ts > LOBBY_TTL) lobbyPlayers.delete(cid);
+  for (const [cid, p] of lobbyPlayers) if (now - p.ts > LOBBY_TTL) {
+    lobbyPlayers.delete(cid);
+    lobbyProfiles.delete(cid);
+  }
   for (const [code, r] of lobbyRooms) if (now - r.ts > LOBBY_TTL) lobbyRooms.delete(code);
   if (lobbyProfiles.size > 800) {
     const old = [...lobbyProfiles.entries()].sort((a, b) => a[1].ts - b[1].ts);
