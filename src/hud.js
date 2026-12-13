@@ -2,6 +2,7 @@
 
 import * as THREE from 'three';
 import { t } from './i18n.js';
+import { RouteMap, paintRadar } from './landscape/atlas.js';
 import { WEAPONS } from './player.js';
 import { GADGETS } from './extras.js';
 import { SPECIALISTS } from './specialists.js';
@@ -60,16 +61,25 @@ export class HUD {
       xpFill: $('xp-fill'),
       gadgetChips: $('gadget-chips'),
       missionPanel: $('mission-panel'),
+      missionToggle: $('mission-toggle'),
+      missionStep: $('mission-step'),
       scope: $('scope'),
       tbScope: $('tb-scope'),
       tbPing: $('tb-ping'),
       tbInteract: $('tb-interact'),
+      tbJump: $('tb-jump'),
       teamPanel: $('team-panel'),
+    };
+    const { missionPanel, missionToggle } = this.el;
+    missionToggle.onclick = () => {
+      const open = missionPanel.classList.toggle('show-steps');
+      missionToggle.setAttribute('aria-expanded', String(open));
     };
     this._lastCombo = 0;
     this._lastCoins = -1;
     this._v3 = new THREE.Vector3();
     this.ctx = this.el.minimap.getContext('2d');
+    this.atlas = new RouteMap(game,this.el.minimap);
     this.bannerT = 0;
     // 🪧 пріоритетна черга банерів (v299): поточний + черга; критичні (prio≥1) перебивають
     this._bnCur = null;      // { title, sub, dur, prio, onShow?, onDrop? }
@@ -81,6 +91,24 @@ export class HUD {
     this.vignetteT = 0;
     this.lastHealth = 100;
     this.minimapT = 0;
+    this.notices=[];
+    const util=$('touch-util'),strip=$('combat-info'),hud=$('hud');
+    const layoutStrip=()=>{
+      const buttons=util.getBoundingClientRect();
+      if(!buttons.width)return;
+      const panel=missionPanel.getBoundingClientRect();
+      hud.style.setProperty('--team-top',Math.ceil(panel.bottom+4)+'px');
+      const left=Math.round(panel.right)+7;
+      const width=Math.max(0,Math.floor(buttons.left)-left-7);
+      strip.style.left=left+'px';
+      strip.style.width=width+'px';
+      strip.classList.toggle('tight',width<203);
+      strip.classList.toggle('tiny',width<137);
+    };
+    if(typeof ResizeObserver==='function'){
+      const watcher=new ResizeObserver(layoutStrip);
+      for(const node of [util,missionPanel,document.documentElement])watcher.observe(node);
+    }
   }
 
   _bump(el) {
@@ -90,11 +118,17 @@ export class HUD {
   }
 
   wire(bus) {
+    this.atlas.close();
+    this.el.toasts.replaceChildren();
+    this.notices.length=0;
+    this._lastMissionHtml=null;
+    this.el.missionPanel.classList.remove('show-steps');
+    this.el.missionToggle.setAttribute('aria-expanded', 'false');
     bus.on('hitmarker', (crit, _weapon, zone) => this.hitmarker(crit, zone));
     bus.on('playerHurt', (hit) => this.damageFlash(hit));
     bus.on('toast', (text) => this.toast(text));
     bus.on('missionDone', (m) => {
-      this.banner(t('✅ МІСІЮ ВИКОНАНО!'), t('{title} · +{r} монет 💰', { title: m.title, r: m.reward }));
+      this.banner(t('✅ МІСІЮ ВИКОНАНО!'), t('{title} · +{r} монет 💰', { title: m.chapterTitle || m.title, r: m.reward }));
       this._bump(this.el.missionPanel);
     });
     // ⚠️ телеграфи хвилі/орди — пріоритетні: перебивають звичайні банери одразу
@@ -165,7 +199,7 @@ export class HUD {
   // низькопріоритетний). Мінімальний показ поточного — BANNER_MIN_SHOW.
   banner(title, sub = '', dur = 3.2, opts = {}) {
     const prio = (opts && opts.prio) | 0;
-    const item = { title, sub, dur, prio, onShow: opts && opts.onShow, onDrop: opts && opts.onDrop };
+    const item = { title, sub, dur, prio, chapter:!!opts?.chapter, onShow: opts && opts.onShow, onDrop: opts && opts.onDrop };
     if (!this._bnCur) { this._showBanner(item); return; }
     // v300: рівний prio ТЕЖ перебиває — свіжіший телеграф (еліт-хвиля поверх «УВАГА!»)
     // несе актуальнішу небезпеку; до черги (v298-) найновіший банер завжди вигравав.
@@ -185,6 +219,7 @@ export class HUD {
     this.bannerT = item.dur; // сумісність (діагностика/старий код)
     this.el.bannerTitle.textContent = item.title;
     this.el.bannerSub.textContent = item.sub;
+    this.el.banner.classList.toggle('chapter',item.chapter);
     this.el.banner.classList.add('show');
     document.body.classList.add('banner-active');
     if (item.onShow) { const fn = item.onShow; item.onShow = null; fn(); }
@@ -236,15 +271,38 @@ export class HUD {
   }
 
   toast(text, dur = 4) {
+    const queue=this.notices;
+    if(queue.some(row=>row.text===text))return;
     const div = document.createElement('div');
     div.className = 'toast';
     div.textContent = text;
+    div.hidden=true;
     this.el.toasts.appendChild(div);
-    requestAnimationFrame(() => div.classList.add('show'));
-    setTimeout(() => {
-      div.classList.remove('show');
-      setTimeout(() => div.remove(), 500);
-    }, dur * 1000);
+    const item={div,text,left:dur,spent:0,age:0};
+    if(String(text).startsWith('⚠')) {
+      if(queue.length)queue[0].div.hidden=true;
+      queue.unshift(item);
+    }else queue.push(item);
+    if(queue.length>4)queue.splice(1,1)[0].div.remove();
+    this._advanceNotices(0);
+  }
+
+  // Одне видиме повідомлення. На телефоні банер і повідомлення
+  // ділять смугу над прицілом, а час читання відлічуємо лише на екрані.
+  _advanceNotices(dt) {
+    const queue=this.notices;
+    if(!queue.length)return;
+    const paused=this._bnCur && this.game.input.touchMode;
+    for(const row of queue)row.age+=dt;
+    const item=queue[0];
+    if(!paused){item.left-=dt;item.spent+=dt}
+    if(item.left<=0||item.age>10||queue.length>1&&item.spent>=2.2){
+      item.div.remove();queue.shift();
+    }
+    if(!queue.length)return;
+    const current=queue[0].div;
+    if(current.hidden!==!!paused)current.hidden=!!paused;
+    if(!paused&&!current.classList.contains('show'))current.classList.add('show');
   }
 
   hitmarker(crit, zone = 'body') {
@@ -294,6 +352,8 @@ export class HUD {
     if (!el) return;
     const star = Math.max(0, Math.min(5, Math.trunc(Number(n) || 0)));
     el.textContent = t('⭐ Складність {n}', { n: star });
+    el.dataset.star=star;
+    el.setAttribute('aria-label',el.textContent);
     el.style.display = star > 0 ? 'block' : 'none';
   }
 
@@ -302,10 +362,14 @@ export class HUD {
     if (!level) return;
     const p = level.player;
 
+    if(this.game.input.pressed('Tab'))this.atlas.toggle();
+    if(this.atlas.open&&this.game.input.pressed('KeyJ'))this.atlas.switchRoute();
+    if(this.atlas.open&&(this.game.victoryShown||p.health<=0||this.game.paused||this.game.shop.isOpen||this.game.draft.isOpen))this.atlas.close();
     // здоров'я
     const hpFrac = clamp(p.health / p.maxHealth, 0, 1);
     this.el.healthFill.style.width = (hpFrac * 100) + '%';
-    this.el.healthText.textContent = `${Math.ceil(p.health)} / ${p.maxHealth}`;
+    const healthText=`${Math.ceil(p.health)} / ${p.maxHealth}`;
+    if(this.el.healthText.textContent!==healthText)this.el.healthText.textContent=healthText;
     this.el.healthFill.classList.toggle('low', hpFrac < 0.3);
     // зелене свічення при лікуванні
     if (p.health > this.lastHealth + 0.01 && p.health < p.maxHealth) {
@@ -537,6 +601,20 @@ export class HUD {
     const list = level.missions.getHudList();
     const primary = list.find((mission) => mission.primary && !mission.done)
       || list.find((mission) => !mission.done);
+    // На вузькому екрані залишаємо завдання і лічильник. Увесь маршрут
+    // доступний за дотиком, без перекриття сектора руху під час бігу.
+    const steps = level.missions.objectives ||
+      (this.game.input.touchMode && level.net ? list.filter(item=>item.visible&&!item.optional) : null);
+    const compact = !!(this.game.input.touchMode && Array.isArray(steps) && steps.length > 1);
+    if (compact !== this._compactSteps) {
+      this._compactSteps = compact;
+      this.el.missionPanel.classList.toggle('has-steps', compact);
+    }
+    if (compact) {
+      const n = Math.min(steps.length, 1 + steps.filter(obj => obj.state === 'done' || obj.done === true).length);
+      const label = n + '/' + steps.length;
+      if (this.el.missionStep.textContent !== label) this.el.missionStep.textContent = label;
+    }
     let html = primary
       ? `<div class="story-objective"><span class="mi">${primary.icon}</span> ${primary.title}</div>`
       : '';
@@ -552,22 +630,40 @@ export class HUD {
     // ⭐ R3 вторинна ціль забігу (⭐2) — компактний чип під місіями (лише соло-кампанія)
     const so = level.secondaryObjective;
     if (so && !so.done) {
-      // 🎓 перший чип вторинної цілі — разове знайомство
-      this.hintOnce('secondary1', t('⭐ ДОДАТКОВА ЦІЛЬ!'), t('Виконай ціль забігу — отримаєш зірку! ⭐'));
+      // Спочатку показуємо, кого рятувати. Лічильник доступний одразу,
+      // пояснення бонусу чекає завершення першого порятунку й сценки.
+      const sunny = level.missions.sunny;
+      if (!sunny || (!sunny.panel && list.some(m => m.done))) {
+        this.hintOnce('secondary1', t('⭐ ДОДАТКОВА ЦІЛЬ!'), t('Виконай ціль забігу — отримаєш зірку! ⭐'));
+      }
       html += '<div class="mission secondary">'
         + `<span class="mi">⭐</span> ${so.label()} `
         + `<span class="sec-prog">${Math.min(so.target, so.progress)}/${so.target}</span></div>`;
     }
-    if (this.el.missions.innerHTML !== html) this.el.missions.innerHTML = html;
+    if (this._lastMissionHtml !== html) {
+      this.el.missions.innerHTML=html;
+      this._lastMissionHtml=html;
+    }
 
     // підказка взаємодії
     let prompt = level.missions.prompt;
     // 🤝 резерв: підказка/прогрес звільнення друга з клітки (коли нема місійної підказки)
     if (!prompt && level.rescueCage && level.rescueCage.prompt) prompt = level.rescueCage.prompt;
+    // У зоні руху не спонукаємо тиснути на руку. Для дій зі стрибком
+    // підсвітка переходить на стрілку саме в момент, коли вона потрібна.
+    this.el.tbJump?.classList.toggle('avail',prompt?.control==='jump');
     if (prompt) {
       this.el.prompt.classList.add('show');
-      if (this.el.tbInteract) this.el.tbInteract.classList.add('avail'); // ✋ поряд є ціль — підсвічуємо кнопку
-      this.el.promptText.textContent = prompt.text;
+      this.el.tbInteract?.classList.toggle('avail',!prompt.control||prompt.control==='use');
+      if(this.el.promptText.textContent!==prompt.text)this.el.promptText.textContent = prompt.text;
+      const aim=prompt.aim;
+      this.el.promptBar.classList.toggle('aim',!!aim);
+      if(aim){
+        const {target,bearing,aligned}=aim;
+        this.el.promptBar.classList.toggle('aligned',aligned);
+        this.el.promptBar.style.setProperty('--beam', (bearing*100)+'%');
+        this.el.promptBar.style.setProperty('--ship', (target*100)+'%');
+      }
       if (prompt.hold) {
         this.el.promptBar.style.display = 'block';
         this.el.promptFill.style.width = (prompt.progress * 100) + '%';
@@ -581,6 +677,7 @@ export class HUD {
 
     // банер (пріоритетна черга)
     this._updateBanner(dt);
+    this._advanceNotices(dt);
 
     // віньєтка
     if (this.vignetteT > 0) {
@@ -626,7 +723,7 @@ export class HUD {
       for (const [, rp] of level.net.remotes) {
         const pct = clamp(rp.health / (rp.maxHealth || 100), 0, 1);
         const dead = rp.health <= 0;
-        teamHtml += `<div class="team-row"><div class="team-nick ${dead ? 'dead' : ''}">${dead ? '💀 ' : '🤝 '}${esc(rp.nick)}</div>`
+        teamHtml += `<div class="team-row"><div class="team-nick ${dead ? 'dead' : ''}"><span aria-hidden="true">${dead ? '💀' : '🤝'}</span> ${esc(rp.nick)}</div>`
           + `<div class="team-hp"><div class="${pct < 0.3 ? 'low' : ''}" style="width:${Math.round(pct * 100)}%"></div></div></div>`;
       }
     }
@@ -640,11 +737,12 @@ export class HUD {
     if (this.minimapT <= 0) {
       this.minimapT = 1 / 15;
       this._drawMinimap();
+      if(this.atlas.open)this.atlas.draw();
     }
   }
 
   // ---------- стрілка-вказівник до цілі ----------
-  _waypointTarget(level) {
+  _waypointTarget(level,markers=null) {
     // шторм: якщо гравець поза колом — веди в безпечну зону
     if (level.storm && level.storm.isOutside()) {
       const s = level.storm;
@@ -652,14 +750,16 @@ export class HUD {
     }
     const ms = level.missions;
     const boss = level.zombies.boss;
-    if (boss && boss.state !== 'dead') return { x: boss.x, z: boss.z, y: boss.y + boss.rig.height + 1, icon: '👑' };
-    // 🤝 після основних місій (до бою з босом) веди до клітки схованого друга
+    if (boss && boss.state !== 'dead') return { x: boss.x, z: boss.z, y: boss.y + boss.rig.height + 1, live:true, icon: '👑' };
+    const mk=markers||(ms.getMarkers?ms.getMarkers():[]);
+    if(level.rescueCage?.onMap&&level.rescueCage.tracking)return level.rescueCage.marker;
+    if(mk[0]?.primary)return mk[0];
+    // Додаткова евакуація має власну мітку, коли сюжет не веде до іншої цілі.
     const cage = level.rescueCage;
     if (cage && cage.active && !cage.rescued && cage.hintShown && !ms.bossStarted) {
       return { x: cage.cageX, z: cage.cageZ, icon: '🤝' };
     }
-    const mk = ms.getMarkers ? ms.getMarkers() : [];
-    if (mk.length) return { x: mk[0].x, z: mk[0].z, icon: mk[0].icon };
+    if(mk.length)return mk[0];
     return null;
   }
 
@@ -671,13 +771,26 @@ export class HUD {
       return;
     }
     const cam = p.camera;
-    const ty = wt.y !== undefined ? wt.y : level.world.groundH(wt.x, wt.z) + 2.4;
-    const v = this._v3.set(wt.x, ty, wt.z).project(cam);
+    const world=level.world;
+    const path=this.atlas.trace(level,wt),guide=this.atlas.guide;
+    const dist=path.length?guide.measure(p.pos):Math.hypot(wt.x-p.pos.x,wt.z-p.pos.z);
+    const turn=path.length?guide.turn(p.pos):null;
+    const q=turn||wt;
+    const atDepth=!!p.inCastleDungeon||wt.inside==='vault';
+    let ty=q.onWall?q.y+1.67:q.y??world.walkH(q.x,q.z)+2.4;
+    if(atDepth)ty=world.dungeonGroundH(q.x,q.z)+1.677;
+    else if(path.length&&world.zombieManor){
+      const hall=world.zombieManor;
+      const floor=world.floorAt(q.x,q.z,p.pos.y);
+      ty=Math.max(world.walkH(q.x,q.z),floor)+1.681;
+      if(wt.deck&&q===path.at(-1))ty=hall.base+(wt.deck===2?5.15:.35)+1.737;
+    }
+    const v=this._v3.set(q.x,ty,q.z).project(cam);
     const behind = v.z > 1;
     let sx = (v.x * 0.5 + 0.5) * innerWidth;
     let sy = (-v.y * 0.5 + 0.5) * innerHeight;
-    const dist = Math.hypot(wt.x - p.pos.x, wt.z - p.pos.z);
-    const label = wt.label || `${wt.icon} ${Math.round(dist)}${t('м')}`;
+    const floor=wt.deck?t('Поверх {n}',{n:wt.deck})+' · ':wt.inside==='vault'?t('Крипта')+' · ':'';
+    const label=wt.label||wt.icon+' '+floor+Math.round(dist)+t('м');
     if (this._lastWpLabel !== label) {
       this.el.wpLabel.textContent = label;
       this._lastWpLabel = label;
@@ -737,29 +850,37 @@ export class HUD {
     // фон — за біомом країни
     const winter = level.country && level.country.biome === 'winterDusk';
     const moon = level.country && level.country.biome === 'moon';
-    const grad = ctx.createRadialGradient(C, C, 10, C, C, R);
-    grad.addColorStop(0, moon ? 'rgba(205, 208, 214, 0.95)' : winter ? 'rgba(190, 205, 222, 0.92)' : 'rgba(72, 128, 56, 0.92)');
-    grad.addColorStop(1, moon ? 'rgba(135, 140, 150, 0.95)' : winter ? 'rgba(140, 158, 182, 0.92)' : 'rgba(48, 92, 40, 0.92)');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, W, W);
-    // межа світу
-    const [bx, by] = toMap(0, 0);
-    ctx.beginPath();
-    ctx.arc(bx, by, level.world.layout.BOUND * k, 0, 6.29);
-    ctx.strokeStyle = 'rgba(255,255,255,0.25)';
-    ctx.lineWidth = 3;
-    ctx.stroke();
-    // дороги
-    ctx.strokeStyle = moon ? 'rgba(235, 237, 241, 0.9)' : 'rgba(185, 160, 120, 0.9)';
-    ctx.lineWidth = 4;
-    for (const line of level.world.roads) {
+    const markers=level.missions.getMarkers();
+    if(level.rescueCage?.onMap)markers.push(level.rescueCage.marker);
+    const primary=this._waypointTarget(level,markers);
+    if(level.world.art){
+      paintRadar(ctx,level.world,...toMap(0,0),cos,sin,k);
+      this.atlas.radar(ctx,level,toMap,primary);
+    }else{
+      const grad = ctx.createRadialGradient(C, C, 10, C, C, R);
+      grad.addColorStop(0, moon ? 'rgba(205, 208, 214, 0.95)' : winter ? 'rgba(190, 205, 222, 0.92)' : 'rgba(72, 128, 56, 0.92)');
+      grad.addColorStop(1, moon ? 'rgba(135, 140, 150, 0.95)' : winter ? 'rgba(140, 158, 182, 0.92)' : 'rgba(48, 92, 40, 0.92)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, W, W);
+      // межа світу
+      const [bx, by] = toMap(0, 0);
       ctx.beginPath();
-      for (let i = 0; i < line.length; i++) {
-        const [mx, my] = toMap(line[i][0], line[i][1]);
-        if (i === 0) ctx.moveTo(mx, my);
-        else ctx.lineTo(mx, my);
-      }
+      ctx.arc(bx, by, level.world.layout.BOUND * k, 0, 6.29);
+      ctx.strokeStyle = 'rgba(255,255,255,0.25)';
+      ctx.lineWidth = 3;
       ctx.stroke();
+      // дороги
+      ctx.strokeStyle = moon ? 'rgba(235, 237, 241, 0.9)' : 'rgba(185, 160, 120, 0.9)';
+      ctx.lineWidth = 4;
+      for (const line of level.world.roads) {
+        ctx.beginPath();
+        for (let i = 0; i < line.length; i++) {
+          const [mx, my] = toMap(line[i][0], line[i][1]);
+          if (i === 0) ctx.moveTo(mx, my);
+          else ctx.lineTo(mx, my);
+        }
+        ctx.stroke();
+      }
     }
     // зомбі поблизу
     for (const z of level.zombies.list) {
@@ -807,7 +928,8 @@ export class HUD {
     // охоронці складу — помаранчеві точки навіть здалека, поки місія активна
     // ?. — склад є лише в кампанійському missionpool; кімнатні режими метод не мають
     const wh = level.missions.get?.('warehouse');
-    if (wh && wh.state === 'active' && !level.missions.crateReady) {
+    const clear=level.missions.delegate?.get('clear');
+    if (wh && wh.state === 'active' && !clear?.finale && !clear?.ambush && !level.missions.crateReady) {
       for (const z of level.zombies.list) {
         if (z.zone !== 'warehouse' || z.state === 'dead') continue;
         let [mx, my] = toMap(z.x, z.z);
@@ -828,7 +950,10 @@ export class HUD {
     }
 
     // маркери місій (клампимо до краю)
-    for (const m of level.missions.getMarkers()) {
+    // Малюємо активну ціль останньою, щоб додаткова мітка на краю
+    // не маскувала її в той самий бік.
+    for (let i=markers.length-1;i>=0;i--) {
+      const m=markers[i];
       let [mx, my] = toMap(m.x, m.z);
       const ddx = mx - C, ddy = my - C;
       const dd = Math.hypot(ddx, ddy);

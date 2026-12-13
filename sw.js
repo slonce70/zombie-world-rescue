@@ -1,7 +1,7 @@
 // Service Worker: гра встановлюється на телефон і працює ОФЛАЙН.
-// Стратегія: network-first з кеш-фолбеком — онлайн завжди свіже
-// (авто-оновлення через version.json не ламається), офлайн — з кеша.
-const CACHE = 'zr-cache-v782';
+// Одна встановлена оболонка відповідає одній версії гри. Навіть під час
+// оновлення не підмішуємо модулі з нової збірки у попередню.
+const CACHE = 'zr-cache-v810';
 
 const SHELL = [
   './',
@@ -10,7 +10,117 @@ const SHELL = [
   './version.json',
   './manifest.json',
   './vendor/three.module.js',
+  './vendor/three/loaders/GLTFLoader.js',
+  './vendor/three/utils/BufferGeometryUtils.js',
+  './src/cast.js',
+  './src/castMotion.js',
+  './assets/fauna/squirrels-0.glb',
+  './assets/fauna/squirrels-1.glb',
+  './assets/fauna/dogs-0.glb',
+  './assets/fauna/dogs-1.glb',
+  './assets/fauna/lynxes-0.glb',
+  './assets/fauna/lynxes-1.glb',
+  './assets/fauna/gulls-0.glb',
+  './assets/fauna/gulls-1.glb',
+  './assets/fauna/tortoises-0.glb',
+  './assets/fauna/tortoises-1.glb',
+  './assets/fauna/reindeer-0.glb',
+  './assets/fauna/reindeer-1.glb',
+  './assets/fauna/foxes-0.glb',
+  './assets/fauna/foxes-1.glb',
+  './assets/fauna/pandas-0.glb',
+  './assets/fauna/pandas-1.glb',
+  './assets/fauna/camels-0.glb',
+  './assets/fauna/camels-1.glb',
+  './assets/fauna/cats-0.glb',
+  './assets/fauna/cats-1.glb',
+  './assets/fauna/chickens-0.glb',
+  './assets/fauna/chickens-1.glb',
+  './assets/fauna/hares-0.glb',
+  './assets/fauna/hares-1.glb',
+  './assets/cast/walker-0.glb',
+  './assets/cast/walker-1.glb',
+  './assets/cast/walker-2.glb',
+  './assets/cast/hero-0.glb',
+  './assets/cast/hero-1.glb',
+  './assets/cast/hero-2.glb',
+  './assets/cast/runner-0.glb',
+  './assets/cast/runner-1.glb',
+  './assets/cast/runner-2.glb',
+  './assets/cast/tank-0.glb',
+  './assets/cast/tank-1.glb',
+  './assets/cast/tank-2.glb',
+  './assets/cast/king-0.glb',
+  './assets/cast/king-1.glb',
+  './assets/cast/king-2.glb',
+  './assets/cast/conductor-0.glb',
+  './assets/cast/conductor-1.glb',
+  './assets/cast/conductor-2.glb',
+  './assets/cast/flurry-0.glb',
+  './assets/cast/flurry-1.glb',
+  './assets/cast/flurry-2.glb',
+  './assets/cast/clockwork-0.glb',
+  './assets/cast/clockwork-1.glb',
+  './assets/cast/clockwork-2.glb',
+  './assets/cast/souffle-0.glb',
+  './assets/cast/souffle-1.glb',
+  './assets/cast/souffle-2.glb',
+  './assets/cast/bravo-0.glb',
+  './assets/cast/bravo-1.glb',
+  './assets/cast/bravo-2.glb',
+  './assets/cast/surf-0.glb',
+  './assets/cast/surf-1.glb',
+  './assets/cast/surf-2.glb',
+  './assets/cast/laurel-0.glb',
+  './assets/cast/laurel-1.glb',
+  './assets/cast/laurel-2.glb',
+  './assets/cast/vendor-0.glb',
+  './assets/cast/vendor-1.glb',
+  './assets/cast/vendor-2.glb',
+  './assets/cast/linen-0.glb',
+  './assets/cast/linen-1.glb',
+  './assets/cast/linen-2.glb',
+  './assets/cast/kabuto-0.glb',
+  './assets/cast/kabuto-1.glb',
+  './assets/cast/kabuto-2.glb',
+  './assets/cast/kiln-0.glb',
+  './assets/cast/kiln-1.glb',
+  './assets/cast/kiln-2.glb',
+  './assets/cast/frost-0.glb',
+  './assets/cast/frost-1.glb',
+  './assets/cast/frost-2.glb',
+  './assets/cast/pasha-0.glb',
+  './assets/cast/pasha-1.glb',
+  './assets/cast/pasha-2.glb',
+  './assets/cast/baron-0.glb',
+  './assets/cast/baron-1.glb',
+  './assets/cast/baron-2.glb',
+  './assets/cast/chef-0.glb',
+  './assets/cast/chef-1.glb',
+  './assets/cast/chef-2.glb',
+  './assets/cast/torero-0.glb',
+  './assets/cast/torero-1.glb',
+  './assets/cast/torero-2.glb',
+  './assets/cast/captain-0.glb',
+  './assets/cast/captain-1.glb',
+  './assets/cast/captain-2.glb',
+  './assets/cast/caesar-0.glb',
+  './assets/cast/caesar-1.glb',
+  './assets/cast/caesar-2.glb',
+  './assets/cast/jarl-0.glb',
+  './assets/cast/jarl-1.glb',
+  './assets/cast/jarl-2.glb',
+  './assets/cast/pharaoh-0.glb',
+  './assets/cast/pharaoh-1.glb',
+  './assets/cast/pharaoh-2.glb',
+  './assets/cast/sumo-0.glb',
+  './assets/cast/sumo-1.glb',
+  './assets/cast/sumo-2.glb',
+  './assets/cast/emperor-0.glb',
+  './assets/cast/emperor-1.glb',
+  './assets/cast/emperor-2.glb',
   './assets/countries.geo.json',
+  './assets/rescue-dawn.webp',
   './assets/icon-192.png',
   './assets/icon-512.png',
   './src/main.js',
@@ -18,6 +128,64 @@ const SHELL = [
   './src/input.js',
   './src/audio.js',
   './src/world.js',
+  './src/foliage.js',
+  './src/landscape/shapes.js',
+  './src/landscape/houses.js',
+  './src/landscape/rooms.js',
+  './src/landscape/scenery.js',
+  './src/landscape/ferry.js',
+  './src/landscape/cabin.js',
+  './src/landscape/refuge.js',
+  './src/landscape/ridge.js',
+  './src/landscape/highroad.js',
+  './src/landscape/cafe.js',
+  './src/landscape/antiquity.js',
+  './src/landscape/istanbul.js',
+  './src/story/rugs.js',
+  './assets/scenery/mill.glb',
+  './assets/scenery/skald.glb',
+  './assets/scenery/atlantic.glb',
+  './assets/scenery/matsuri.glb',
+  './assets/scenery/fontana.glb',
+  './assets/scenery/fiesta.glb',
+  './assets/scenery/terracotta.glb',
+  './assets/scenery/guardian.glb',
+  './assets/scenery/convoy.glb',
+  './assets/scenery/paris.glb',
+  './assets/scenery/bosphorus.glb',
+  './assets/scenery/railway.glb',
+  './src/landscape/dwellings.js',
+  './src/landscape/castle.js',
+  './src/landscape/palace.js',
+  './src/landscape/stadium.js',
+  './src/landscape/courts.js',
+  './src/landscape/architecture.js',
+  './src/landscape/europe.js',
+  './src/landscape/atlas.js',
+  './src/landscape/floorplan.js',
+  './src/landscape/events.js',
+  './src/story/finale.js',
+  './src/story/factory.js',
+  './src/landscape/arrival.js',
+  './src/landscape/gardens.js',
+  './src/landscape/fauna.js',
+  './src/landscape/pickups.js',
+  './src/landscape/routes.js',
+  './src/landscape/interiors.js',
+  './src/landscape/temples.js',
+  './src/landscape/giza.js',
+  './src/story/expeditions.js',
+  './src/landscape/towers.js',
+  './src/landscape/crossings.js',
+  './src/landscape/quay.js',
+  './src/landscape/roads.js',
+  './src/landscape/north.js',
+  './src/landscape/district.js',
+  './src/landscape/placement.js',
+  './src/landscape/patrols.js',
+  './src/landscape/cargo.js',
+  './src/landscape/cellar.js',
+  './src/landscape/atmosphere.js',
   './src/player.js',
   './src/zombies.js',
   './src/missionpool.js',
@@ -68,7 +236,14 @@ const SHELL = [
   './src/characters.js',
   './src/story/countryStories.js',
   './src/story/npcs.js',
+  './src/story/workwear.js',
+  './src/story/evacuation.js',
+  './src/story/companions.js',
+  './src/story/entrances.js',
+  './src/landscape/entrances.js',
+  './src/story/sunny.js',
   './src/story/storymissions.js',
+  './src/story/challenges.js',
   './src/maps/ukraine.js',
   './src/maps/poland.js',
   './src/maps/germany.js',
@@ -111,6 +286,8 @@ const SHELL = [
   './src/ui/leagueui.js',
   './src/ui/saveui.js',
   './src/ui/hq.js',
+  './src/ui/bestiary.js',
+  './src/ui/modelStage.js',
   './src/ui/frontcopy.js',
   './src/ui/frontui.js',
   './src/ui/album.js',
@@ -209,41 +386,44 @@ const SHELL = [
   './assets/voice/ru/boss-lab.m4a',
 ];
 
-self.addEventListener('install', (e) => {
+
+// Пакувальник записує SRI для кожного ресурсу. У робочому дереві хеші
+// не фіксуємо, щоб локальні правки не вимагали перепакування.
+const INTEGRITY = {};
+const scope = self.registration.scope;
+const urls = new Set(SHELL.map(file => new URL(file, scope).href));
+
+self.addEventListener('install', e => {
   e.waitUntil((async () => {
     const cache = await caches.open(CACHE);
-    // Required shell: якщо файл зник із релізу, install має впасти, а не сховати битий офлайн.
-    await Promise.all(SHELL.map((u) => cache.add(u)));
+    // Одна операція. 404, брак місця або розбіжність хешу скасовують увесь запис.
+    await cache.addAll(SHELL.map(file => new Request(new URL(file, scope), {
+      cache: 'reload', integrity: INTEGRITY[file] || '',
+    })));
     await self.skipWaiting();
   })());
 });
 
-self.addEventListener('activate', (e) => {
+self.addEventListener('activate', e => {
   e.waitUntil((async () => {
     for (const name of await caches.keys()) {
-      if (name !== CACHE) await caches.delete(name);
+      if (name === CACHE || !/^zr-cache-v[0-9]+$/.test(name)) continue;
+      const previous = await caches.open(name);
+      if (await previous.match(scope)) await caches.delete(name);
     }
     await self.clients.claim();
   })());
 });
 
-self.addEventListener('fetch', (e) => {
+self.addEventListener('fetch', e => {
+  if (e.request.method !== 'GET') return;
   const url = new URL(e.request.url);
-  // чужі домени (relay, Ліга) — не чіпаємо
-  if (url.origin !== location.origin || e.request.method !== 'GET') return;
-  e.respondWith((async () => {
-    try {
-      const fresh = await fetch(e.request);
-      // тихо оновлюємо кеш у фоні
-      if (fresh.ok) {
-        const cache = await caches.open(CACHE);
-        cache.put(e.request, fresh.clone());
-      }
-      return fresh;
-    } catch (err) {
-      const cached = await caches.match(e.request, { ignoreSearch: true });
-      if (cached) return cached;
-      throw err;
-    }
-  })());
+  url.search = '';
+  if (!urls.has(url.href)) return;
+  // Під час оновлення старій вкладці повертаємо номер активної версії.
+  // Після controllerchange клієнт повторно перевірить версію на глобусі.
+  if (url.href === new URL('version.json', scope).href) {
+    e.waitUntil(self.registration.update().catch(() => {}));
+  }
+  e.respondWith(caches.match(url.href, { cacheName: CACHE }).then(hit => hit || fetch(e.request)));
 });

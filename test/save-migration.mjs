@@ -2,11 +2,11 @@
 // Перевіряємо, що historичні/биті форми сейва не кидають винятку і коректно
 // мігрують. Потрібна статика на 8741.
 import { makeCheck } from './_browser.mjs';
-import { chromium } from 'playwright';
+import { browserLaunch } from './_browser.mjs';
 import { ensureWebServer } from './_server.mjs';
 
 const { base: BASE, close: closeServer } = await ensureWebServer();
-const browser = await chromium.launch({ args: ['--use-angle=swiftshader'] });
+const browser = await browserLaunch({ args: ['--use-angle=swiftshader'] });
 let failed = 0;
 const check = makeCheck(() => failed++);
 

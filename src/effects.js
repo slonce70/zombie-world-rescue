@@ -1,7 +1,9 @@
 // Частинки, трасери, монети, підбирання, промені-маркери, бочки, м'яч, аеродроп, тварини
 import * as THREE from 'three';
-import { toonMat } from './renderkit.js';
-import { closestRaySeg, disposeObject } from './utils.js';
+import { safeHome, makeFauna, animalMotion, habits } from './landscape/fauna.js';
+import { PickupDisplay, pickupValues } from './landscape/pickups.js';
+import { toonMat, bakeGroupMeshes } from './renderkit.js';
+import { closestRaySeg, disposeObject, RNG } from './utils.js';
 
 // квадрат найкоротшої відстані від точки (px,py,pz) до відрізка a→b (обидва THREE.Vector3)
 function segPointDist2(a, b, px, py, pz) {
@@ -216,10 +218,7 @@ export class Effects {
     this.coins = [];
     this.coinGeo = new THREE.CylinderGeometry(0.22, 0.22, 0.06, 12);
     this.coinMat = toonMat(0xffd23f, 0xffaa00, 0.45);
-    this.medGeo = new THREE.BoxGeometry(0.4, 0.25, 0.4);
-    this.medMat = toonMat(0xf5f5f5);
-    this.ammoGeo = new THREE.BoxGeometry(0.35, 0.25, 0.25);
-    this.ammoMat = toonMat(0x5e7050);
+    this.pickupDisplay = new PickupDisplay(this);
 
     // кільця (слем боса): фіксований пул без алокацій/GC у піку бою.
     this.ringGeo = new THREE.TorusGeometry(1, 0.12, 8, 28);
@@ -278,6 +277,7 @@ export class Effects {
   // не дістає, бо вони не висять у сцені окремими вузлами — тож звільняємо явно. Викликає endLevel.
   dispose() {
     const sc = this.scene;
+    this.pickupDisplay.dispose();
     sc.remove(this.pMesh, this.flashLight);
     for (const t of this.tracerPool) { sc.remove(t.mesh); if (t.mesh.material) t.mesh.material.dispose(); }
     for (const l of this.lightningPool) {
@@ -288,11 +288,10 @@ export class Effects {
     for (const d of this.dmgPool) { sc.remove(d.spr); if (d.spr.material) d.spr.material.dispose(); if (d.tex) d.tex.dispose(); }
     sc.remove(this.laserMesh, this.laserCore, this.laserGlow);
     for (const r of this.ringPool) { sc.remove(r.mesh); if (r.mesh.material) r.mesh.material.dispose(); }
-    this.pMesh.geometry.dispose();
-    this.pMesh.material.dispose();
-    for (const g of [this.tracerGeo, this.lightningGlowGeo, this.lightningCoreGeo, this.coinGeo, this.medGeo, this.ammoGeo, this.projGeo, this.grenadeGeo, this.bandGeo, this.laserGeo, this.laserCore.geometry, this.ringGeo]) g.dispose();
+    disposeObject(this.pMesh);
+    for (const g of [this.tracerGeo, this.lightningGlowGeo, this.lightningCoreGeo, this.coinGeo, this.projGeo, this.grenadeGeo, this.bandGeo, this.laserGeo, this.laserCore.geometry, this.ringGeo]) g.dispose();
     for (const m of [this.tracerMat, this.grenadeMat, this.grenadeHotMat, this.laserMat, this.laserCoreMat, this.laserGlow.material]) m.dispose();
-    // coinMat/medMat/ammoMat/projMat — спільні toonMat (userData.shared) — лишаємо на сеанс
+    // coinMat/projMat — спільні toonMat (userData.shared) — лишаємо на сеанс
     for (const g of this.groundGlows) {
       sc.remove(g.mesh);
       g.mesh.geometry.dispose();
@@ -306,6 +305,7 @@ export class Effects {
     c.nid = nid !== null && nid !== undefined ? nid
       : (L && L.net && L.net.authority ? L.net.allocId() : ++this.nidSeq);
     this.coins.push(c);
+    if(c.pooled)this.pickupDisplay.write(c);
     if (L && L.net && L.net.authority && (nid === null || nid === undefined)) {
       L.netEv('it', c.nid, c.type, Math.round(x * 10) / 10, Math.round(z * 10) / 10,
         yOverride === null || yOverride === undefined ? null : Math.round(yOverride * 10) / 10,
@@ -337,6 +337,7 @@ export class Effects {
   clearNetItems() {
     for (const c of this.coins) this.scene.remove(c.mesh);
     this.coins = [];
+    this.pickupDisplay.update(this.coins);
   }
 
   // ---------- 🧨 вибухові бочки ----------
@@ -362,7 +363,9 @@ export class Effects {
     const decal = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true }));
     decal.scale.set(0.6, 0.6, 1);
     decal.position.set(0, 0.6, 0);
-    g.add(body, decal);
+    g.add(body);
+    bakeGroupMeshes(g,{castShadow:true});
+    g.add(decal);
     g.position.set(x, gy, z);
     this.scene.add(g);
     const collider = { x, z, r: 0.6 };
@@ -579,96 +582,105 @@ export class Effects {
   // ---------- 🐔/🐇 тварини ----------
   addAnimals(kind, n = 6) {
     this.animals = [];
+    const site=this.world.map.fun?.habitat||{x:0,z:0,r:35};
+    const places=new RNG((this.levelRef?.country?.seed||1377)+111);
     for (let i = 0; i < n; i++) {
-      const g = new THREE.Group();
-      if (kind === 'chickens') {
-        const body = new THREE.Mesh(new THREE.SphereGeometry(0.22, 10, 8), toonMat(0xf5f0e0));
-        body.position.y = 0.26;
-        body.scale.set(1, 0.9, 1.25);
-        const head = new THREE.Mesh(new THREE.SphereGeometry(0.12, 8, 6), toonMat(0xf5f0e0));
-        head.position.set(0, 0.5, -0.2);
-        const beak = new THREE.Mesh(new THREE.ConeGeometry(0.045, 0.12, 6), toonMat(0xff8c42));
-        beak.rotation.x = -Math.PI / 2;
-        beak.position.set(0, 0.48, -0.32);
-        const comb = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.1, 0.12), toonMat(0xd84f4f));
-        comb.position.set(0, 0.62, -0.18);
-        const tail = new THREE.Mesh(new THREE.SphereGeometry(0.1, 7, 6), toonMat(0xe8e2d0));
-        tail.position.set(0, 0.36, 0.26);
-        g.add(body, head, beak, comb, tail);
-      } else if (kind === 'cats') {
-        // 🐈 вуличний котик: тільце, вушка-трикутнички і хвіст-трубою
-        const catCol = [0xe8a04a, 0x4a4a52, 0xf5f0e0, 0xb86a3a][i % 4];
-        const catM = toonMat(catCol);
-        const body = new THREE.Mesh(new THREE.SphereGeometry(0.2, 10, 8), catM);
-        body.position.y = 0.22;
-        body.scale.set(1, 0.85, 1.4);
-        const head = new THREE.Mesh(new THREE.SphereGeometry(0.13, 8, 6), catM);
-        head.position.set(0, 0.42, -0.24);
-        for (const side of [-1, 1]) {
-          const ear = new THREE.Mesh(new THREE.ConeGeometry(0.05, 0.1, 4), catM);
-          ear.position.set(side * 0.07, 0.55, -0.24);
-          g.add(ear);
-        }
-        const tail = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.045, 0.42, 6), catM);
-        tail.position.set(0, 0.42, 0.3);
-        tail.rotation.x = -0.5;
-        const noseC = new THREE.Mesh(new THREE.ConeGeometry(0.025, 0.05, 4), toonMat(0xff8c8c));
-        noseC.rotation.x = -Math.PI / 2;
-        noseC.position.set(0, 0.4, -0.36);
-        g.add(body, head, tail, noseC);
-      } else if (kind === 'camels') {
-        // 🐫 верблюд: великий, з горбами і довгою шиєю
-        const camM = toonMat([0xc9a86a, 0xb8945a, 0xd4b274][i % 3]);
-        const body = new THREE.Mesh(new THREE.SphereGeometry(0.55, 12, 9), camM);
-        body.position.y = 0.95;
-        body.scale.set(1, 0.8, 1.5);
-        for (const hz of [-0.25, 0.3]) {
-          const hump = new THREE.Mesh(new THREE.SphereGeometry(0.26, 8, 6), camM);
-          hump.position.set(0, 1.4, hz);
-          g.add(hump);
-        }
-        const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.18, 0.9, 7), camM);
-        neck.position.set(0, 1.45, -0.78);
-        neck.rotation.x = 0.45;
-        const head = new THREE.Mesh(new THREE.SphereGeometry(0.18, 8, 6), camM);
-        head.position.set(0, 1.9, -1.0);
-        head.scale.set(0.9, 0.8, 1.3);
-        for (const side of [-1, 1]) {
-          for (const lz of [-0.4, 0.45]) {
-            const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.06, 0.95, 6), camM);
-            leg.position.set(side * 0.28, 0.48, lz);
-            g.add(leg);
-          }
-        }
-        const tailC = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.02, 0.5, 5), camM);
-        tailC.position.set(0, 1.1, 0.85);
-        tailC.rotation.x = 0.3;
-        g.add(body, neck, head, tailC);
-      } else {
-        const body = new THREE.Mesh(new THREE.SphereGeometry(0.2, 10, 8), toonMat(0xb8bcc4));
-        body.position.y = 0.22;
-        body.scale.set(1, 0.95, 1.35);
-        const head = new THREE.Mesh(new THREE.SphereGeometry(0.13, 8, 6), toonMat(0xc4c8d0));
-        head.position.set(0, 0.42, -0.22);
-        for (const side of [-1, 1]) {
-          const ear = new THREE.Mesh(new THREE.CapsuleGeometry(0.035, 0.2, 3, 6), toonMat(0xc4c8d0));
-          ear.position.set(side * 0.06, 0.62, -0.22);
-          ear.rotation.z = side * 0.18;
-          g.add(ear);
-        }
-        const tail = new THREE.Mesh(new THREE.SphereGeometry(0.07, 6, 5), toonMat(0xf5f5f5));
-        tail.position.set(0, 0.3, 0.3);
-        g.add(body, head, tail);
-      }
-      const hx = (Math.random() - 0.5) * 70;
-      const hz = (Math.random() - 0.5) * 70;
-      g.position.set(hx, this.world.groundH(hx, hz), hz);
+      const source=this.levelRef?.fauna;
+      const rig=source?.kind===kind?makeFauna(source,i):null;
+      const gait=habits[kind]||habits.hares;
+      const g=rig?.group||this._fallbackAnimal(gait.base,i);
+      const a=i*2.399+places.range(-.21,.21),r=site.r*(.4+i*.1);
+      const {x:hx,z:hz}=safeHome(this.world,site.x+r*Math.sin(a),site.z+r*Math.cos(a),kind);
+      g.position.set(hx,this.world.walkH(hx,hz),hz);
       this.scene.add(g);
-      this.animals.push({
-        g, kind, hx, hz, x: hx, z: hz, tx: hx, tz: hz,
-        t: Math.random() * 3, ph: Math.random() * 6,
-      });
+      this.animals.push({g,rig,kind,gait,hx,hz,x:hx,z:hz,tx:hx,tz:hz,
+        t:Math.random()*3,ph:Math.random()*6,voice:0});
     }
+  }
+
+  _fallbackAnimal(kind,i) {
+    const g=new THREE.Group();
+    if (kind === 'chickens') {
+      const body = new THREE.Mesh(new THREE.SphereGeometry(0.22, 10, 8), toonMat(0xf5f0e0));
+      body.position.y = 0.26;
+      body.scale.set(1, 0.9, 1.25);
+      const head = new THREE.Mesh(new THREE.SphereGeometry(0.12, 8, 6), toonMat(0xf5f0e0));
+      head.position.set(0, 0.5, -0.2);
+      const beak = new THREE.Mesh(new THREE.ConeGeometry(0.045, 0.12, 6), toonMat(0xff8c42));
+      beak.rotation.x = -Math.PI / 2;
+      beak.position.set(0, 0.48, -0.32);
+      const comb = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.1, 0.12), toonMat(0xd84f4f));
+      comb.position.set(0, 0.62, -0.18);
+      const tail = new THREE.Mesh(new THREE.SphereGeometry(0.1, 7, 6), toonMat(0xe8e2d0));
+      tail.position.set(0, 0.36, 0.26);
+      g.add(body, head, beak, comb, tail);
+    } else if (kind === 'cats') {
+      // 🐈 вуличний котик: тільце, вушка-трикутнички і хвіст-трубою
+      const catCol = [0xe8a04a, 0x4a4a52, 0xf5f0e0, 0xb86a3a][i % 4];
+      const catM = toonMat(catCol);
+      const body = new THREE.Mesh(new THREE.SphereGeometry(0.2, 10, 8), catM);
+      body.position.y = 0.22;
+      body.scale.set(1, 0.85, 1.4);
+      const head = new THREE.Mesh(new THREE.SphereGeometry(0.13, 8, 6), catM);
+      head.position.set(0, 0.42, -0.24);
+      for (const side of [-1, 1]) {
+        const ear = new THREE.Mesh(new THREE.ConeGeometry(0.05, 0.1, 4), catM);
+        ear.position.set(side * 0.07, 0.55, -0.24);
+        g.add(ear);
+      }
+      const tail = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.045, 0.42, 6), catM);
+      tail.position.set(0, 0.42, 0.3);
+      tail.rotation.x = -0.5;
+      const noseC = new THREE.Mesh(new THREE.ConeGeometry(0.025, 0.05, 4), toonMat(0xff8c8c));
+      noseC.rotation.x = -Math.PI / 2;
+      noseC.position.set(0, 0.4, -0.36);
+      g.add(body, head, tail, noseC);
+    } else if (kind === 'camels') {
+      // 🐫 верблюд: великий, з горбами і довгою шиєю
+      const camM = toonMat([0xc9a86a, 0xb8945a, 0xd4b274][i % 3]);
+      const body = new THREE.Mesh(new THREE.SphereGeometry(0.55, 12, 9), camM);
+      body.position.y = 0.95;
+      body.scale.set(1, 0.8, 1.5);
+      for (const hz of [-0.25, 0.3]) {
+        const hump = new THREE.Mesh(new THREE.SphereGeometry(0.26, 8, 6), camM);
+        hump.position.set(0, 1.4, hz);
+        g.add(hump);
+      }
+      const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.18, 0.9, 7), camM);
+      neck.position.set(0, 1.45, -0.78);
+      neck.rotation.x = 0.45;
+      const head = new THREE.Mesh(new THREE.SphereGeometry(0.18, 8, 6), camM);
+      head.position.set(0, 1.9, -1.0);
+      head.scale.set(0.9, 0.8, 1.3);
+      for (const side of [-1, 1]) {
+        for (const lz of [-0.4, 0.45]) {
+          const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.06, 0.95, 6), camM);
+          leg.position.set(side * 0.28, 0.48, lz);
+          g.add(leg);
+        }
+      }
+      const tailC = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.02, 0.5, 5), camM);
+      tailC.position.set(0, 1.1, 0.85);
+      tailC.rotation.x = 0.3;
+      g.add(body, neck, head, tailC);
+    } else {
+      const body = new THREE.Mesh(new THREE.SphereGeometry(0.2, 10, 8), toonMat(0xb8bcc4));
+      body.position.y = 0.22;
+      body.scale.set(1, 0.95, 1.35);
+      const head = new THREE.Mesh(new THREE.SphereGeometry(0.13, 8, 6), toonMat(0xc4c8d0));
+      head.position.set(0, 0.42, -0.22);
+      for (const side of [-1, 1]) {
+        const ear = new THREE.Mesh(new THREE.CapsuleGeometry(0.035, 0.2, 3, 6), toonMat(0xc4c8d0));
+        ear.position.set(side * 0.06, 0.62, -0.22);
+        ear.rotation.z = side * 0.18;
+        g.add(ear);
+      }
+      const tail = new THREE.Mesh(new THREE.SphereGeometry(0.07, 6, 5), toonMat(0xf5f5f5));
+      tail.position.set(0, 0.3, 0.3);
+      g.add(body, head, tail);
+    }
+    bakeGroupMeshes(g,{castShadow:true});
+    return g;
   }
 
   spawnProjectile(from, target, speed, dmg, size = 0.22, color = null) {
@@ -1069,18 +1081,24 @@ export class Effects {
   spawnCoin(x, z, value = 5, life = 45, yOverride = null, nid = null) {
     const L = this.levelRef;
     if (L && L.mirror && nid === null) return; // на гості предмети існують лише з мережі
-    const m = new THREE.Mesh(this.coinGeo, this.coinMat);
+    const m = new THREE.Object3D();
     const y = yOverride !== null ? yOverride : this.world.groundH(x, z);
     m.position.set(x, y + 0.4, z);
     m.rotation.x = Math.PI / 2 - 0.3;
-    this.scene.add(m);
-    this._finishItem({ mesh: m, type: 'coin', value, t: Math.random() * 6, vy: 2.5, baseY: y + 0.35, life }, x, z, yOverride, nid);
+    this._finishItem({ mesh: m, pooled:true, type: 'coin', value, t: Math.random() * 6, vy: 2.5, baseY: y + 0.35, life }, x, z, yOverride, nid);
   }
 
   spawnPickup(x, z, type, life = 45, yOverride = null, nid = null) {
     const L = this.levelRef;
     if (L && L.mirror && nid === null) return;
     const y0 = yOverride !== null ? yOverride : this.world.groundH(x, z);
+    if (Object.hasOwn(pickupValues,type)) {
+      const mesh=new THREE.Object3D();
+      const baseY=y0+(['medkit','ammo','food'].includes(type)?.30:type==='armor'?.35:.5);
+      mesh.position.set(x,baseY+.05,z);
+      this._finishItem({mesh,type,pooled:true,value:pickupValues[type],t:Math.random()*6,vy:0,baseY,life},x,z,yOverride,nid);
+      return;
+    }
     if (type === 'spacesuit') {
       const g = new THREE.Group();
       const white = toonMat(0xe9edf2, 0xaeb7c0, 0.15);
@@ -1104,33 +1122,6 @@ export class Effects {
       gm.position.set(x, y0 + 0.35, z);
       this.scene.add(gm);
       this._finishItem({ mesh: gm, type: 'grenade', value: 1, t: Math.random() * 6, vy: 0, baseY: y0 + 0.3, life }, x, z, yOverride, nid);
-      return;
-    }
-    // ⚡💪🛡🧲 світні кулі-підсилення
-    const POWERUPS = { speed: 0x4fd8ff, rage: 0xff5d73, bubble: 0xffd23f, magnet: 0xb086f2 };
-    if (POWERUPS[type]) {
-      const g = new THREE.Group();
-      const orb = new THREE.Mesh(new THREE.SphereGeometry(0.26, 12, 9), toonMat(POWERUPS[type], POWERUPS[type], 0.85));
-      const halo = new THREE.Mesh(
-        new THREE.TorusGeometry(0.38, 0.035, 6, 18),
-        new THREE.MeshBasicMaterial({ color: POWERUPS[type], transparent: true, opacity: 0.7, blending: THREE.AdditiveBlending, depthWrite: false })
-      );
-      halo.rotation.x = Math.PI / 2;
-      g.add(orb, halo);
-      g.position.set(x, y0 + 0.55, z);
-      this.scene.add(g);
-      this._finishItem({ mesh: g, type, value: 1, t: Math.random() * 6, vy: 0, baseY: y0 + 0.5, life }, x, z, yOverride, nid);
-      return;
-    }
-    if (type === 'armor') {
-      // 🦺 бронепластина
-      const g = new THREE.Group();
-      const plate = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.5, 0.1), toonMat(0x2e4a6e));
-      const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.1, 0.11), toonMat(0x6fc3ff, 0x2288cc, 0.3));
-      g.add(plate, stripe);
-      g.position.set(x, y0 + 0.4, z);
-      this.scene.add(g);
-      this._finishItem({ mesh: g, type, value: 40, t: Math.random() * 6, vy: 0, baseY: y0 + 0.35, life }, x, z, yOverride, nid);
       return;
     }
     if (type === 'rocket') {
@@ -1190,34 +1181,10 @@ export class Effects {
       this._finishItem({ mesh: g, type, value: 1, t: Math.random() * 6, vy: 0, baseY: y0 + 0.4, life }, x, z, yOverride, nid);
       return;
     }
-    if (type === 'food') {
-      // 🥐 смаколик країни: повертає трохи здоров'я
-      const g = new THREE.Group();
-      const bun = new THREE.Mesh(new THREE.TorusGeometry(0.18, 0.09, 8, 14, 4.4), toonMat(0xd9a35e));
-      bun.rotation.x = -Math.PI / 2;
-      bun.rotation.z = 0.4;
-      const sugar = new THREE.Mesh(new THREE.SphereGeometry(0.06, 6, 5), toonMat(0xfff2c2));
-      sugar.position.set(0.1, 0.08, 0);
-      g.add(bun, sugar);
-      g.position.set(x, y0 + 0.35, z);
-      this.scene.add(g);
-      this._finishItem({ mesh: g, type, value: 15, t: Math.random() * 6, vy: 0, baseY: y0 + 0.3, life }, x, z, yOverride, nid);
-      return;
-    }
-    const m = new THREE.Mesh(type === 'medkit' ? this.medGeo : this.ammoGeo, type === 'medkit' ? this.medMat : this.ammoMat);
-    if (type === 'medkit') {
-      const redM = toonMat(0xd32f2f);
-      const c1 = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.26, 0.26), redM);
-      const c2 = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.26, 0.08), redM);
-      m.add(c1, c2);
-    } else {
-      const tip = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.06, 0.26), toonMat(0xffd23f));
-      tip.position.y = 0.12;
-      m.add(tip);
-    }
-    m.position.set(x, y0 + 0.35, z);
-    this.scene.add(m);
-    this._finishItem({ mesh: m, type, value: type === 'medkit' ? 25 : 30, t: Math.random() * 6, vy: 0, baseY: y0 + 0.3, life }, x, z, yOverride, nid);
+    // Сумісність для невідомих старих типів предметів.
+    const mesh=new THREE.Object3D();
+    mesh.position.set(x,y0+.35,z);
+    this._finishItem({mesh,type:'ammo',pooled:true,value:30,t:Math.random()*6,vy:0,baseY:y0+.3,life},x,z,yOverride,nid);
   }
 
   update(dt) {
@@ -1605,19 +1572,23 @@ export class Effects {
 
     // тварини: блукають, тікають від гравця і зомбі
     if (this.animals) {
+      const maxDist=Math.min(115,this.world.scene.fog?.far||115);
       for (const an of this.animals) {
-        an.t -= dt;
-        let spd = 1.2;
+        const d2=ppos?(an.x-ppos.x)**2+(an.z-ppos.z)**2:0;
+        an.g.visible=d2<=maxDist*maxDist;
+        if(!an.g.visible)continue;
+        an.t -= dt;an.voice-=dt;
+        let spd = an.gait.walk;
         let fleeing = false;
         if (ppos) {
           const dx = an.x - ppos.x, dz = an.z - ppos.z;
-          const d = Math.hypot(dx, dz);
+          const d = Math.sqrt(d2);
           if (d < 5 && d > 0.01) {
             an.tx = an.x + (dx / d) * 8;
             an.tz = an.z + (dz / d) * 8;
-            spd = 4.6;
+            spd = an.gait.flee;
             fleeing = true;
-            if (an.kind === 'chickens') this.audio.cluck();
+            if (an.kind === 'chickens'&&an.voice<=0) {this.audio.cluck();an.voice=.74}
           }
         }
         if (!fleeing && an.t <= 0) {
@@ -1627,16 +1598,21 @@ export class Effects {
         }
         const mx = an.tx - an.x, mz = an.tz - an.z;
         const md = Math.hypot(mx, mz);
+        let speed=0;
         if (md > 0.5) {
-          an.x += (mx / md) * spd * dt;
-          an.z += (mz / md) * spd * dt;
-          const solved = this.world.collide(an.x, an.z, 0.25);
-          an.x = solved.x;
-          an.z = solved.z;
-          an.g.rotation.y = Math.atan2(-mx, -mz);
-          an.ph += dt * spd * 5;
+          const next=this.world.collide(an.x+mx/md*spd*dt,an.z+mz/md*spd*dt,an.gait.r);
+          if(this.world.bridgeAt(next.x,next.z,-.29)||!this.world.inWater(next.x,next.z)){
+            speed=Math.hypot(next.x-an.x,next.z-an.z)/Math.max(.0001,dt);
+            an.x=next.x;an.z=next.z;
+            an.g.rotation.y=Math.atan2(-mx,-mz);
+            an.ph+=dt*spd*5;
+          }else if(!fleeing){
+            an.tx=an.hx;an.tz=an.hz;
+          }
         }
-        an.g.position.set(an.x, this.world.groundH(an.x, an.z) + Math.abs(Math.sin(an.ph)) * 0.08, an.z);
+        an.g.position.set(an.x,this.world.walkH(an.x,an.z),an.z);
+        if(an.rig)animalMotion(an.rig,dt,speed,ppos,this.world);
+        else an.g.position.y+=Math.abs(Math.sin(an.ph))*.08;
       }
     }
 
@@ -1737,18 +1713,26 @@ export class Effects {
         if (L && L.net && L.net.authority) L.netEv('ig', c.nid);
       }
     }
+    this.pickupDisplay.update(this.coins,pp);
   }
 
   // Маркер місії: стовп світла + іконка
   makeBeam(x, z, colorHex, icon) {
     const g = new THREE.Group();
     const y = this.world.groundH(x, z);
+    // Плавно гасимо світло до вершини. Адитивне накладання обох боків
+    // циліндра на денне небо давало суцільні білі смуги.
     const beamMat = new THREE.MeshBasicMaterial({
-      color: colorHex, transparent: true, opacity: 0.3,
-      blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, fog: false,
+      color: colorHex, transparent: true, opacity: 0.62, vertexColors: true,
+      depthWrite: false, fog: false, toneMapped: false,
     });
-    const beam = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 0.65, 70, 12, 1, true), beamMat);
-    beam.position.y = 35;
+    const column = new THREE.CylinderGeometry(0.55, 1.05, 54, 10, 4, true);
+    const uv = column.attributes.uv;
+    const rgba = new Float32Array(uv.count * 4).fill(1);
+    for (let i = 0; i < uv.count; i++) rgba[i * 4 + 3] = (1 - uv.getY(i)) ** 1.4;
+    column.setAttribute('color', new THREE.BufferAttribute(rgba, 4));
+    const beam = new THREE.Mesh(column, beamMat);
+    beam.position.y = 27;
     g.add(beam);
     const ringMat = new THREE.MeshBasicMaterial({
       color: colorHex, transparent: true, opacity: 0.5, blending: THREE.AdditiveBlending, depthWrite: false,
@@ -1776,7 +1760,17 @@ export class Effects {
       group: g, beam, ring, sprite, t: 0,
       update: (dt) => {
         handle.t += dt;
-        beam.material.opacity = 0.22 + Math.sin(handle.t * 2.5) * 0.1;
+        // Здалеку видно напрямок. Біля цілі стовп згасає, щоб крізь
+        // нього не доводилось читати знаки та дивитися на механізм.
+        const p=this.levelRef?.player?.pos;
+        const d=p?Math.hypot(g.position.x-p.x,g.position.z-p.z):40;
+        const fade=Math.min(1,Math.max(0,(d-11)/17));
+        beam.visible=fade>0;
+        beam.material.opacity = fade*(0.62 + Math.sin(handle.t * 2.5) * 0.12);
+        sprite.visible=d>8;
+        sprite.material.opacity=Math.min(1,Math.max(0,(d-8)/7));
+        ring.visible=d>2.32;
+        ring.material.opacity=.27+.23*fade;
         ring.scale.setScalar(1 + Math.sin(handle.t * 2.5) * 0.15);
         sprite.position.y = 7 + Math.sin(handle.t * 1.8) * 0.5;
       },

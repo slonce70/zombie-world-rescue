@@ -4,8 +4,10 @@
 import { mesa, valley } from '../utils.js';
 
 export default {
+  art: 'TUR',
   bound: 200,
-  spawn: { x: 0, z: 170 },
+  spawn: { x: -79, z: 145 },
+  rugs: [{x:-79,z:112},{x:-65,z:68},{x:-27,z:15}],
   // 🏔️ Каппадокія: плоскі скельні мези (на дві можна зайти схилом, третя —
   // стрімка, тільки з батута!) і каньйон під повітряними кулями
   terrain: (x, z) =>
@@ -28,18 +30,25 @@ export default {
     grandBazaar: { x: -56, z: 4, r: 10 },      // північний вхід базару (всередині — пілони й прилавки)
     bosphorusTower: { x: 118, z: -86, r: 7 },  // біля вежі Галата (модель r3.6 на 112,-92, батут на 108,-86 — точка зі сходу)
     spiceDepot: { x: -108, z: 50, r: 8 },      // перед складом (бочки на -102,58 і -116,70 — точка південніше)
-    teaGarden: { x: 38, z: 38, r: 7 },         // край чайного садка (столики в центрі мають колайдери)
+    teaGarden: { x: 41, z: 32, r: 7 },         // край чайного садка (столики в центрі мають колайдери)
     boardsCrate: { x: 72, z: 126, r: 5 },
     shipDock: { x: -156, z: 78, r: 7 },
     rescueShore: { x: -156, z: -70, r: 7 },
     arena: { x: 24, z: -158, r: 28 },
   },
+  // Східна тераса й чайний сад з’єднані з двома пристанями вулицею ремісників.
   roads: [
-    [[0, 190], [0, 122], [-2, 60], [0, 20]],             // південний в'їзд
-    [[-10, -2], [-48, -22], [-80, -42], [-94, -50]],     // місто → порятунок
-    [[10, -6], [54, -36], [88, -68], [110, -88]],        // місто → вежа Галата
-    [[-8, 12], [-46, 30], [-82, 50], [-104, 60]],        // місто → склад (повз базар)
-    [[6, -14], [12, -70], [18, -124], [22, -146]],       // місто → арена
+    [[-79, 168], [-79, 110], [-64, 69], [-60, 39], [-56, 4]],
+    [[-56, 4], [-78, 6], [-84, -25], [-84, -51], [-96, -64]],
+    [[7, 2], [36, -22], [77, -48], [89, -83], [109, -86]],
+    [[-56, 4], [-86, 29], [-108, 54]],
+    [[7, 2], [14, -72], [54, -110], [26, -146]],
+    [[-79, 110], [-118, 106], [-136, 78], [-143, 78]],
+    [[-108, 54], [-132, 51], [-136, 78]],
+    [[-96, -64], [-128, -70], [-143, -70]],
+    [[-56, 4], [-27, 15], [7, 2], [38, 38], [69, 69], [72, 126]],
+    [[-79, 110], [-34, 121], [11, 101], [72, 126]],
+    [[-132, 51], [-131, 9], [-128, -70]],
   ],
   hills: [
     { x: 112, z: -92, h: 9, sigma: 42 },   // пагорб вежі
@@ -47,25 +56,33 @@ export default {
   ],
   flats: [
     { x: -56, z: -10, r: 20 },  // майданчик Великого базару
-    { x: 36, z: 30, r: 14 },    // чайний садок
+    { x: 53, z: 29, r: 21 },    // чайний садок
   ],
   houses: [
-    { x: 16, z: 36, ry: Math.PI / 2, enterable: true, surprise: false },
-    { x: -16, z: 32, ry: -Math.PI / 2, tall: true, enterable: true, surprise: true },
-    { x: 20, z: 10, ry: Math.PI / 2, tall: true },
-    { x: -20, z: -6, ry: -Math.PI / 2, enterable: true, surprise: false },
+    { x: 16, z: 36, ry: 1.57, enterable: true, surprise: false },
+    { x: -16, z: 32, ry: -1.57, enterable: true, tall: true, surprise: true },
+    { x: 27, z: 8, ry: 1.57, tall: true },
+    { x: -20, z: -6, ry: -1.57, enterable: true, surprise: false },
     { x: -32, z: -28, ry: 0, enterable: true, surprise: true },
-    { x: 32, z: -20, ry: Math.PI },
-    { x: -8, z: 78, ry: -Math.PI / 2, enterable: true, surprise: false },
-    { x: 18, z: 102, ry: Math.PI / 2 },
-    { x: 48, z: 6, ry: Math.PI / 2, enterable: true, surprise: false },
+    { x: 32, z: -40, ry: 3.14 },
+    { x: -73, z: 35, ry: -1.57, enterable: true, surprise: false },
+    { x: -46, z: 48, ry: 1.57, tall: true },
+    { x: 48, z: 6, ry: 1.57, enterable: true, surprise: false },
+    { x: -94, z: 128, ry: -1.57, enterable: true, surprise: false },
+    { x: -92, z: 144, ry: -1.57, tall: true },
+    { x: -62, z: 129, ry: 1.57, tall: true },
+    { x: -114, z: 20, ry: 1.54, enterable: true, surprise: false },
+    { x: -115, z: -3, ry: 1.41, tall: true },
+    { x: -116, z: -19, ry: 1.45, enterable: true, surprise: false },
+    { x: -95, z: -84, ry: 3, tall: true },
+    { x: -72, z: -59, ry: 2.85, enterable: true, surprise: false },
   ],
-  villageExtras: ['well', 'lamps', 'fences'],
+  villageExtras: ['lamps'],
   landmarks: ['grandBazaar', 'galataTower', 'teaGarden', 'cappadociaBalloons', 'chimneySmoke', 'birds'],
   landmarkParams: {
     grandBazaar: { x: -56, z: -10 },
     galataTower: { x: 112, z: -92 },
-    teaGarden: { x: 36, z: 30 },
+    teaGarden: { x: 53, z: 29 },
     cappadociaBalloons: { x: 80, z: 60 },
   },
   fun: {
@@ -73,11 +90,12 @@ export default {
       [-102, 58], [-116, 70], [-90, -44], [16, -134], [32, -148], [40, -24], [8, 116], [-50, -22],
     ],
     jumpPads: [
-      { x: 13, z: 32, power: 15 },          // на дах будинку
-      { x: 108, z: -86, power: 24 },        // вежа Галата: на майданчик
-      { x: -114, z: 69, power: 15 },        // склад — на дах
+      { x: 13, z: 32, power: 15, cache: 0 },          // на дах будинку
+      { x: 108, z: -86, power: 24, cache: 2 },        // вежа Галата: на майданчик
+      { x: -114, z: 69, power: 15, cache: 1 },        // склад — на дах
     ],
     soccerBall: { x: 6, z: 20 },
+    habitat: { x: 31, z: 35, r: 16 },
     animals: 'cats',
     goldenZombie: true,
     secretLoot: [
@@ -87,5 +105,5 @@ export default {
     ],
   },
   zombieDensity: 1.5,
-  signs: [{ x: 8, z: 160, ry: 0 }],
+  signs: [{ x: -71, z: 135, ry: 0 }],
 };

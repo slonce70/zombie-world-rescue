@@ -1,11 +1,11 @@
 import { makeCheck } from './_browser.mjs';
-import { chromium } from 'playwright';
+import { browserLaunch } from './_browser.mjs';
 import { readFileSync } from 'node:fs';
 import { inflateSync } from 'node:zlib';
 import { ensureWebServer } from './_server.mjs';
 
 const { base: BASE, close: closeServer } = await ensureWebServer();
-const browser = await chromium.launch({ args: ['--use-angle=swiftshader'] });
+const browser = await browserLaunch({ args: ['--use-angle=swiftshader'] });
 let failed = 0;
 const check = makeCheck(() => failed++);
 

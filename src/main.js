@@ -67,6 +67,11 @@ import {
   HERO_SKINS, DANCES, TRACERS, HERO_PALETTE, HERO_HATS, HERO_FACES,
   HERO_BODY_TYPES, HERO_HAIR, HERO_ACCESSORIES, HERO_BACKS, PETS, makeHero, makeCivilian, setAnim, updateRig,
 } from './characters.js';
+import { prepareScenery } from './landscape/scenery.js';
+import { palaceVisibility } from './landscape/palace.js';
+import { prepareFauna, releaseFauna } from './landscape/fauna.js';
+import { prepareCast, castTemplate, setRigDetail, prepareCountryActor, prepareRegionalActor, releaseCountryActor } from './cast.js';
+import { createStage, bindStageControls } from './ui/modelStage.js';
 import { CoopUI } from './ui/coopui.js';
 import { fetchLobbyState, worldSavedText, duelRows, duelTime } from './net/lobby.js';
 import { CommunityUI } from './ui/communityui.js';
@@ -81,7 +86,7 @@ import { LivingHQ } from './hqbase.js';
 import { Chapter, CHAPTER2, CHAPTER3, CHAPTER2_UNLOCK_COUNTRIES } from './chapter.js';
 import { todaySlots } from './rotation.js';
 import { sanitizeSquad } from './squad.js';
-import { claimSeasonStep, ensureSeason, seasonState, SEASON_STEPS } from './season.js';
+import { claimSeasonStep, ensureSeason, seasonState, SEASON_STEPS, STORM_WIN_WAVE } from './season.js';
 import { TITLES, syncTitles } from './titles.js';
 import { starTotal, countryStars, STARS_PER_COUNTRY, CAMPAIGN_STAR_MAX, STAR_THRESHOLDS, pickSecondaryObjective } from './stars.js';
 import { HiddenRescue, FRIENDS, FRIEND_TOTAL, friendFor, isFriendRescued, rescuedFriendCount } from './friends.js';
@@ -155,7 +160,7 @@ window.addEventListener('unhandledrejection', (e) => {
 });
 
 // тримати в синхроні з version.json — бампити при кожному релізі
-const APP_VERSION = 782;
+const APP_VERSION = 810;
 window.__APP_VERSION = APP_VERSION;
 
 const QUALITY_MODES = ['auto', 'high', 'fast'];
@@ -332,6 +337,13 @@ class Game {
     this.fps = 0;
     this._fpsAcc = 0;
     this._fpsN = 0;
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) this._settleVictory();
+      this._renderAt = null;
+      this._fpsAcc = this._fpsN = 0;
+      this._lowFpsSec = this._highFpsSec = 0;
+    });
+    window.addEventListener('pagehide', () => this._settleVictory());
     this._musT = 0;
 
     this.input.onUserGesture = () => {
@@ -865,7 +877,7 @@ class Game {
       moonRescue: { relays: [], defenseDone: false, bossDefeated: false, rewarded: false, done: false,
         space: { regions: { MARS: {}, EUROPA: {} }, colonies: { MOON: {}, MARS: {}, EUROPA: {} }, ship: { level: 1, parts: 0 }, worldClaims: [] } },
       // 🏘️ постійний результат української відбудови
-      settlement: { level: 0, wood: 0, stone: 0, survivors: 0 },
+      settlement: { level: 0, wood: 0, stone: 0, survivors: 0, coop: { v: 1, claims: {} } },
     };
   }
 
@@ -1022,6 +1034,11 @@ class Game {
         const settlement = out.settlement && typeof out.settlement === 'object' && !Array.isArray(out.settlement) ? out.settlement : {};
         const settlementInt = (value, max) => Math.max(0, Math.min(max, Number.isFinite(Number(value)) ? Math.trunc(Number(value)) : 0));
         out.settlement = {
+          // Один біт на етап за ідентифікатором забігу. Старі поселення не
+          // створюють жодних нагород під час завантаження.
+          coop: { v: 1, claims: Object.fromEntries(Object.entries(
+            settlement.coop?.v === 1 && settlement.coop.claims || {},
+          ).filter(([id, mask]) => /^[a-f0-9]{16}$/.test(id) && Number.isInteger(mask) && mask > 0 && mask <= 15).slice(-32)) },
           level: settlementInt(settlement.level, 3),
           wood: settlementInt(settlement.wood, 999999),
           stone: settlementInt(settlement.stone, 999999),
@@ -1383,11 +1400,14 @@ class Game {
   }
 
   async _boot() {
+    const cast = this.params.get('models') === 'classic' ? null : prepareCast();
     try {
       await this.globe.load();
     } catch (e) {
       console.error(t('Не вдалося завантажити карту країн'), e);
     }
+    await cast;
+    if (castTemplate('hero') && this.globe.hero?.heroSkin === 'classic') this.globe.refreshHero(true);
     this._hideOverlay('overlay-loading');
     this.state = 'globe';
     // 🎖️ catch-up: гравці, які ВЖЕ на зірковому рівні ≥25/≥28, одразу отримують вогнемет/лазер
@@ -1688,6 +1708,8 @@ class Game {
   // ---------- 🏠 Живий Штаб ----------
   enterHQBase(mode = 'base') {
     this.audio.click();
+    // База також може стати першою дією сезону (щоденна подяка).
+    ensureSeason(this.save, this._weekIndex());
     if (this.save.front) this._applyFrontTransition({ type: 'INIT', baseVisited: true });
     this._hideOverlay('overlay-hq');
     this._hideOverlay('overlay-menu');
@@ -1938,6 +1960,7 @@ class Game {
     const rows = st.steps.map((step) => {
       const cls = step.claimed ? 'got' : step.done ? 'current' : 'locked';
       const reward = [
+        step.carried ? t('За минулий сезон') : '',
         `💎 ${step.reward.crystals}`,
         step.reward.eggs ? '🥚' : '',
         `⭐ ${step.reward.xp}`,
@@ -2120,6 +2143,12 @@ class Game {
       skinsHtml += card(id, meta, save.skins.includes(id), save.activeSkin === id, 'skin');
     }
     skinsHtml += '</div>';
+    skinsHtml = `<div class="ward-outfit"><aside class="ward-stage">
+      <strong>${HERO_SKINS[save.activeSkin]?.name || HERO_SKINS.classic.name}</strong>
+      <canvas tabindex="0" aria-label="${t('Потягни, щоб обертати')}" aria-keyshortcuts="ArrowLeft ArrowRight Space"></canvas>
+      <button type="button" class="beast-motion" aria-pressed="false">▶ ${t('Біг')}</button>
+      <small>${t('Потягни, щоб обертати')}</small>
+      </aside><div>${skinsHtml}</div></div>`;
     const loadout = this._weaponLoadout();
     const ownedWeapons = this._ownedWeapons();
     let weaponHtml = t('<div class="ward-section">Зброя — максимум 7 із 10</div><div class="ward-grid">');
@@ -2225,6 +2254,7 @@ class Game {
         root.querySelectorAll('.ward-tab').forEach((btn) => btn.classList.toggle('on', btn === el));
         root.querySelectorAll('.ward-pane').forEach((p) => { p.hidden = p.dataset.tab !== this._wardrobeTab; });
         if (this._wardrobeTab === 'hero' && save.activeSkin === 'custom') this._startHeroPreview();
+        else if (this._wardrobeTab === 'skins') this._showSkinModel();
         else this._stopHeroPreview();
       });
     });
@@ -2313,6 +2343,29 @@ class Game {
     const zoom = root.querySelector('#hero-zoom');
     if (zoom) zoom.addEventListener('input', () => this._setHeroPreviewZoom(parseFloat(zoom.value)));
     if (save.activeSkin === 'custom' && this._wardrobeTab === 'hero') this._startHeroPreview();
+    else if (this._wardrobeTab === 'skins') this._showSkinModel();
+  }
+
+  _showSkinModel() {
+    this._stopHeroPreview();
+    const box = document.querySelector('#wardrobe-content .ward-stage');
+    // Після forceContextLoss старе полотно вже не можна використати повторно.
+    const original = box.querySelector('canvas');
+    const canvas = original.cloneNode(false);
+    original.replaceWith(canvas);
+    try {
+      const stage = this._skinStage = createStage(canvas, id => {
+        const rig = makeHero(id, this.save.hero);
+        rig.anim.speed = 4;
+        return rig;
+      });
+      stage.show(this.save.activeSkin);
+      bindStageControls(stage, canvas, box.querySelector('button'));
+    } catch (error) {
+      this._stopHeroPreview();
+      box.textContent = t('3D-перегляд недоступний');
+      console.warn(error);
+    }
   }
 
   // ---------- живий 3D-перегляд кастом-героя в гардеробі ----------
@@ -2385,6 +2438,8 @@ class Game {
   }
 
   _stopHeroPreview() {
+    this._skinStage?.dispose();
+    this._skinStage = null;
     const hp = this._heroPrev;
     if (!hp) return;
     cancelAnimationFrame(hp.raf);
@@ -2693,6 +2748,7 @@ class Game {
         if (data && data.v > APP_VERSION) this._onNewVersion(data.v);
       } catch (e) { /* офлайн — спробуємо пізніше */ }
     };
+    navigator.serviceWorker?.addEventListener('controllerchange', check);
     check();
     setInterval(check, 5 * 60 * 1000);
   }
@@ -2700,7 +2756,7 @@ class Game {
   _onNewVersion(v) {
     this._newVersion = v;
     // посеред рівня не перезавантажуємо — гравець втратить прогрес місії
-    if (this.state !== 'globe') return;
+    if (this.state !== 'globe' || this._startingLevel || (this.coop && this.coop.session.state !== 'idle')) return;
     let alreadyTried = false;
     try { alreadyTried = sessionStorage.getItem('zr-reload-for') === String(v); } catch (e) { /* ignore */ }
     if (!alreadyTried) {
@@ -2731,7 +2787,7 @@ class Game {
     if (trigger && trigger.isConnected) trigger.focus({ preventScroll: true });
     if (this._overlayFocus) this._overlayFocus.delete(id);
     // закрили гардероб — гасимо 3D-прев'ю (вигляд героя застосується при вході в рівень)
-    if (id === 'overlay-wardrobe') this._stopHeroPreview();
+    if (id === 'overlay-wardrobe') { this._stopHeroPreview(); this.globe.refreshHero(); }
     // 📸 пішли з перемоги — відпускаємо листівку: там канвас-кадр 1080×1080 (~4.4 МБ)
     // і готовий PNG, які інакше висіли б у пам'яті до наступної перемоги
     if (id === 'overlay-victory') this._victoryCard = null;
@@ -3006,7 +3062,7 @@ class Game {
       level.frontObjectiveComplete = true;
       if (this._frontCanComplete(level)) {
         this.audio.victory();
-        setTimeout(() => { if (this.level === level) this._showVictory(); }, 650);
+        this._scheduleVictory(level, 650);
       }
     });
     this._enterFrontPhase(level, 0);
@@ -3661,6 +3717,9 @@ class Game {
       // свіжий старт лічильника часу: перший кадр рівня не отримає величезний dt від паузи на завантаження
       this.clock.getDelta();
       this._timeAcc = 0;
+      // Час підготовки рівня не є інтервалом між кадрами в бою.
+      this._renderAt = null;
+      this._fpsAcc = this._fpsN = 0;
       // адаптивка: кожен рівень стартує з рідного масштабу — коротка просадка на
       // минулому рівні більше не лишає гру «мильною» весь сеанс (Авто/Гарна)
       this._restoreAdaptiveResolution();
@@ -3792,6 +3851,8 @@ class Game {
     // де вони дозволені) давав би незрівнянний час при однаковій карті
     const modeRules = opts.duel ? { ...weekRules, ...DUEL_RULES } : weekRules;
     const noProgress = isCustom;
+    // Перший забіг має зараховуватися навіть до відкриття панелі сезону.
+    if (!noProgress && !isPlayground) ensureSeason(this.save, this._weekIndex());
     const noShop = noProgress || !!modeRules.noShop;
     document.body.classList.toggle('no-shop-mode', noShop);
     const isGuest = !!(coop && coop.role === 'guest');
@@ -3840,8 +3901,15 @@ class Game {
     document.getElementById('ll-tip').textContent = '💡 ' + tipPool[Math.floor(Math.random() * tipPool.length)];
     this._showOverlay('overlay-level-loading');
     this._showGlobeUI(false);
-    // даємо браузеру намалювати екран завантаження
-    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    // Поки малюється екран завантаження, отримуємо лише моделі активної карти.
+    const classic=this.params.get('models')==='classic';
+    const [countryActor,fauna,scenery,regionalActor] = await Promise.all([
+      classic || isCustom || isArena ? null : prepareCountryActor(countryId),
+      classic || isCustom || !country.map.art ? null : prepareFauna(country.map.fun?.animals),
+      classic || isCustom || !country.map.art ? null : prepareScenery(countryId),
+      classic || isCustom || isArena ? null : prepareRegionalActor(countryId,country.extraZombie),
+      new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))),
+    ]);
     /**
      * Спільний контекст забігу (per-run), передається в усі підсистеми як перший аргумент або через замикання.
      * Поля, що існують ЗАВЖДИ (у всіх режимах):
@@ -3872,6 +3940,7 @@ class Game {
       countryId,
       modeId,
       country,
+      countryActor, fauna, scenery, regionalActor,
       moonRegion,
       spaceWorld,
       mapSize,
@@ -3952,7 +4021,7 @@ class Game {
     this._applyLevelExposure(countryId);
     level.world = new World(level.scene, country.seed,
       getBiome(isCustom ? (customMapData.biome === 'snow' ? 'POL' : 'UKR') : countryId, moonRegion && spaceWorld.palette),
-      country.map, this._qualityWorldOpts());
+      country.map, this._qualityWorldOpts(),scenery);
     level.effects = new Effects(level.scene, level.world, this.audio);
     level.effects.levelRef = level;
     // 💸 R3 «Поразка теж платить»: знімок XP на старті — щоб показати ЗДОБУТЕ за забіг на екрані смерті
@@ -4165,9 +4234,8 @@ class Game {
         : operation && operation.missionPreset;
       const frontMissions = frontPreset && FRONT_MISSION_PRESETS[frontPreset];
       level.missions = useStory ? new StoryMissions(level) : new DynamicMissions(level, (moonRegion && moonRegion.missions) || frontMissions || null, { objectiveOnly: !!operation });
-      // 🤝 R4 «Врятовані друзі»: схований НПС у клітці — ЛИШЕ соло-кампанія (useStory вже
-      // означає campaign + !guest + !coop + !playground). У коопі клітка просто не спавниться.
-      if (useStory) level.rescueCage = new HiddenRescue(level);
+      // Клітка лишається особистою соло-ціллю й у Сонячному.
+      if (useStory && !coop) level.rescueCage = new HiddenRescue(level);
       // 🌪️ Фірмовий хазард Єгипту (v293): піщана буря ЛИШЕ у соло-кампанії EGY.
       // useStory ⇒ campaign + !guest + !coop + !playground; додатково виключаємо
       // інфекцію (Глава 2). Кооп/спецрежими/PROTO лишаються без бурі (синк погоди
@@ -4240,6 +4308,7 @@ class Game {
         'armor', 'food', 'speed', 'rage', 'bubble', 'magnet',
       ];
       for (const ls of level.world.lootSpots) {
+        if(ls.localDish)continue;
         if (Math.random() < 0.7) {
           ls.type = LOOT_POOL[Math.floor(Math.random() * LOOT_POOL.length)];
         }
@@ -4249,7 +4318,9 @@ class Game {
     for (const ls of ((isCustom || isGuest || isArena || isKnockout || isDefense || isPvp || isBank || isPortal || isMaze || isHumans || isSoulCollector || isTurretWar || isRadiation || isPlayground) ? [] : level.world.lootSpots)) {
       if (ls.type === 'coins') {
         for (let i = 0; i < 5; i++) {
-          level.effects.spawnCoin(ls.x + (Math.random() - 0.5) * 0.8, ls.z + (Math.random() - 0.5) * 0.8, 10, 9999, ls.y);
+          const x=ls.x+(Math.random()-.5)*.8,z=ls.z+(Math.random()-.5)*.8;
+          const y=ls.rooftop?level.world.floorAt(x,z,Infinity):ls.y;
+          level.effects.spawnCoin(x,z,10,9999,Number.isFinite(y)?y:ls.y);
         }
       } else {
         level.effects.spawnPickup(ls.x, ls.z, ls.type, 9999, ls.y);
@@ -4259,8 +4330,8 @@ class Game {
 
     // приколи карти: бочки, м'яч, тварини, аеродроп
     const fun = country.map.fun || {};
-    for (const [bx, bz] of fun.barrels || []) level.effects.addBarrel(bx, bz);
-    if (fun.barrels && fun.barrels.length) level.world._buildGrid();
+    for (const [bx,bz] of level.world.barrelSpots)level.effects.addBarrel(bx,bz);
+    if (level.world.barrelSpots.length)level.world._buildGrid();
     if (fun.soccerBall) level.effects.addBall(fun.soccerBall.x, fun.soccerBall.z);
     if (fun.animals) level.effects.addAnimals(fun.animals);
     level.effects.onAirdrop = () => {
@@ -4672,8 +4743,20 @@ class Game {
       document.getElementById('boss-name').textContent = level.worldBoss ? level.worldBoss.cfg.name() : country.boss.name;
     });
 
-    // прогріваємо шейдери, поки висить екран завантаження — без фризу на старті
-    try { this.renderer.compile(level.scene, level.player.camera); } catch (e) { /* ignore */ }
+    // Готуємо програми заздалегідь. Драйвер може компілювати їх паралельно
+    // з підготовкою початкового ракурсу.
+    try { this.renderer.compile(level.scene, level.player.camera); } catch (e) { /* перший рендер повторить спробу */ }
+    // Перший видимий кадр завантажує буфери й текстури у WebGL.
+    // Готуємо їх до відкриття керування без кроку симуляції чи мережі.
+    if (level.world.art) {
+      const { world, player, zombies } = level;
+      player._updateCamera(0, 0);
+      world.update(0, player.pos);
+      for (const z of zombies.list) setRigDetail(z.rig, player.camera.position);
+      setRigDetail(player.rig, player.camera.position);
+      this.renderer.shadowMap.needsUpdate = true;
+      this.renderer.render(level.scene, player.camera);
+    }
 
     // 🎭 кооп-ролі v1: СНАПШОТ своєї ролі на СТАРТІ рівня (зміна ролі посеред бою не діє —
     // анти-гриф). Скромні САМО-бафи; radiation (контракт 50 HP) і pvp — виключення.
@@ -4782,6 +4865,7 @@ class Game {
     // 🏘️ забіг чужою картою реєструється, коли рівень уже стоїть: соло, хост і гість
     // шлють власний run/start із тим самим runId, тож кожен отримує своє зарахування
     if (isCommunityMap) this.community.onRunStarted(level);
+    this.hud.atlas.button.disabled = !level.world.art;
     this.hud.update(0);
     this._applyKidMode({ silent: true }); // 🐣 клас kid-mode активний і в бою (тост — лише на ручне перемикання)
     // ⭐ чип складності: видно весь забіг там, де зірка діє (0 — режим поза системою)
@@ -4805,10 +4889,10 @@ class Game {
       // 🖱️ ДЕСКТОП: екран «клікни, щоб грати» (захоплення курсора) — без змін.
       this._showOverlay('overlay-start');
     }
-    const bannerSub = typeof country.banner === 'function' ? country.banner() : country.banner;
+    const bannerSub = typeof country.banner === 'function' ? country.banner(level) : country.banner;
     const bannerTitle = level.expedition ? t('🧭 ЕКСПЕДИЦІЯ · ЕТАП {n}/{all}', { n: level.expedition.step + 1, all: EXPEDITION_STEPS }) : level.infected ? t('🧟 ГЛАВА 2: ЗАРАЖЕНА КРАЇНА') : level.worldBoss ? level.worldBoss.cfg.name() : level.radiation ? t('☢️ РАДІАЦІЯ') : level.soulCollector ? t('👻 ЗБИРАЧ ДУШ') : level.humans ? (level.humans.variant === 'overloaded' ? t('💥 Перевантажений бій зомбі проти людей') : t('⚔️ ЗОМБІ ПРОТИ ЛЮДЕЙ')) : level.turretwar ? t('🗼 ОБОРОНА ТУРЕЛІ') : level.maze ? t('🧩 ЛАБІРИНТ') : level.portal ? t('🌀 ПОРТАЛ') : level.bank ? t('🏦 БАНК') : level.pvp ? (level.pvp.variant === 'overloaded' ? t('💣 Перевантажене ПВП') : t('⚔️ ПВП')) : level.defense ? (level.defense.variant === 'zone' ? t('⭕ Оборона в зоні') : level.defense.variant === 'overloaded' ? t('🏰 Перевантажена оборона') : t('🛡️ ОБОРОНА')) : level.knockout ? (level.knockout.variant === 'friendly' ? t('🤝 Дружній нокаут') : level.knockout.variant === 'overloaded' ? t('💥 Перевантажений нокаут') : t('🥊 НОКАУТ')) : level.playground ? t('🧪 Полігон гаджетів') : level.storm ? t('⛈️ ШТОРМ') : `${country.flag} ${country.name.toUpperCase()}`;
     const bannerText = level.infected ? t('Темрява, сильніші вороги і додатковий робот. Очисти країну від зараження!') : level.worldBoss ? level.worldBoss.cfg.mechanic() : level.radiation ? t('50 HP, дробовик з 10 патронами і один зомбі на 500 HP. Перемога: +50 монет радіації.') : level.soulCollector ? t('20 привидів, 50 HP, посох і меч. Перемога дає 3 душі.') : level.humans ? (level.humans.variant === 'overloaded' ? t('45 клонів, 5 стрільців, 125 зомбі, 5 боксерів і робот 1795 HP.') : t('30 клонів проти 65 зомбі і робота. Поразка забирає 100 монет.')) : level.turretwar ? t('Знеси зомбі-турель молотом і роботом раніше, ніж впаде твоя! Хвилі зомбі кожні 10с.') : level.maze ? t('Знайди 3 ключі, відкрий вихід і виживи.') : level.portal ? t('Закрий 3 портали, поки вони випускають хвилі зомбі.') : level.bank ? t('Захисти свій банк і знищ банк зомбі. Кожні 5 секунд біля банку зомбі зʼявляються 5 зомбі.') : level.pvp ? (level.pvp.variant === 'overloaded' ? t('Гармата і меч проти зомбі на 3000 HP. У тебе 2500 HP і щит.') : t('Посох проти зомбі на 250 HP. У тебе 50 HP.')) : level.defense ? (level.defense.variant === 'zone' ? t('Протримайся 125 секунд у синьому колі.') : level.defense.variant === 'overloaded' ? t('3 хвилі. Захисти вежу 500 HP: у тебе 250 HP, у зомбі 234 HP.') : t('Захисти вежу: 250 HP, пістолет і автомат')) : level.knockout ? (level.knockout.variant === 'friendly' ? t('20 зомбі для гри з другом, тільки пістолет.') : level.knockout.variant === 'overloaded' ? t('20 зомбі, 150 HP, 1 пістолет, без магазину й гаджетів') : t('10 зомбі, 1 пістолет, без магазину й гаджетів')) : level.playground ? t('Спробуй будь-який гаджет без нагород і ризику') : level.storm ? t('Виживи у колі, що звужується. Рекорд — у Лігу!') : bannerSub;
-    this.hud.banner(bannerTitle, bannerText, 4.5);
+    this.hud.banner(bannerTitle, bannerText, level.missions.story?2.45:4.5, {chapter:!!level.missions.story});
     // ⭐ тост складності: скрізь, де зірка діє (кампанія, «Живий фронт», кооп зі зіркою хоста)
     if (level.diffStar > 1) {
       this.hud.toast(t('⭐ Складність {n} — вороги міцніші, монет більше!', { n: level.diffStar }));
@@ -4942,6 +5026,8 @@ class Game {
   unlockWeapon(id) { return unlockWeapon(this, id); }
 
   endLevel() {
+    this._settleVictory();
+    this.level?.missions?.sunny?.stop();
     this._announceWorldSaved(); // 🌍 поки рівень цілий: скільки людей на ньому звільнено
     const leavingExpedition = !!(this.level && this.level.expedition);
     const leavingFront = !!(this.level && this.level.operation);
@@ -4994,23 +5080,13 @@ class Game {
       // 🌪️ буря чіпає сесійно-кешований coinMat — форс-відновлюємо, поки рівень цілий (до обходу сцени)
       if (this.level.sandstorm && this.level.sandstorm.dispose) this.level.sandstorm.dispose();
       if (this.level.effects && this.level.effects.dispose) this.level.effects.dispose();
-      // звільняємо ресурси сцени — але НЕ спільні кешовані (matCache/geoCache/gradMap/bakedMat
-      // із characters.js): вони живуть на весь сеанс і переюзаються наступними рівнями.
-      // Диспоз спільного матеріалу/геометрії змусив би GPU перезаливати їх щоразу (ривок) і
-      // покладався б на крихку ліниву реініціалізацію three. Позначка userData.shared їх береже.
-      this.level.scene.traverse((o) => {
-        if (o.geometry && !(o.geometry.userData && o.geometry.userData.shared)) o.geometry.dispose();
-        if (o.material) {
-          (Array.isArray(o.material) ? o.material : [o.material]).forEach((m) => {
-            if (m.userData && m.userData.shared) return;
-            if (m.map && !(m.map.userData && m.map.userData.shared)) m.map.dispose();
-            m.dispose();
-          });
-        }
-        // SkinnedMesh: Skeleton — завжди per-клон (навіть коли geometry/material спільні,
-        // див. characters.js cloneRig), тож boneTexture DataTexture тут ще не звільнено вище.
-        if (o.isSkinnedMesh && o.skeleton) o.skeleton.dispose();
-      });
+      this.hud.atlas.close();
+      this.level.world?.art?.dispose();
+      disposeObject(this.level.scene);
+      releaseCountryActor(this.level.countryActor);
+      releaseCountryActor(this.level.regionalActor);
+      releaseFauna(this.level.fauna);
+      this.level.scenery?.dispose();
       this.renderer.renderLists.dispose();
     }
     if (this._burstIv) { clearInterval(this._burstIv); this._burstIv = null; } // салют боса не тикає по знесеному рівню
@@ -5761,12 +5837,15 @@ class Game {
     const isRecord = !prev || res.wave > prev.wave || (res.wave === prev.wave && res.time > prev.time);
     if (isRecord) this.save.stormBest[level.countryId] = { wave: res.wave, time: res.time };
     this.progress.addXp(20 + res.wave * 5);
-    // 🗓️🤝 шторм нескінченний — «перемога» командного тижня = дожити до 5-ї хвилі
-    this._grantWeeklyCoop(level, res.wave >= 5);
+    // Шторм нескінченний. Поріг сезону збігається з командним тижнем,
+    // але особисті перемоги, як і в решті режимів, рахуємо лише в соло.
+    const survived = res.wave >= STORM_WIN_WAVE;
+    this._grantWeeklyCoop(level, survived);
+    if (survived && !level.net) this.save.modeWins.storm = (this.save.modeWins.storm | 0) + 1;
     // ⛈️ нагороди за досягнуті хвилі (раз назавжди)
     this.save.stormRewards = this.save.stormRewards || {};
     const STORM_MILESTONES = [
-      { wave: 5, type: 'tracer', id: 'storm', label: t('🌩️ Штормові кулі') },
+      { wave: STORM_WIN_WAVE, type: 'tracer', id: 'storm', label: t('🌩️ Штормові кулі') },
       { wave: 8, type: 'dance', id: 'lightning', label: t('⚡ Танець «Блискавка»') },
       { wave: 12, type: 'skin', id: 'hunter', label: t('🌙 Скін «Нічний мисливець»') },
       { wave: 16, type: 'skin', id: 'thunder', label: t('⚡ Скін «Громовідвід»') },
@@ -5837,6 +5916,7 @@ class Game {
     // рекорд: лише ПОВНІ проходження, менший час кращий
     let isRecord = false;
     if (res.completed) {
+      if (!level.net) this.save.modeWins.arena = (this.save.modeWins.arena | 0) + 1;
       const prev = this.save.arenaBest;
       isRecord = !prev || res.timeMs < prev;
       if (isRecord) this.save.arenaBest = res.timeMs;
@@ -6314,9 +6394,11 @@ class Game {
       this.audio.mission();
       return;
     }
+    const level = this.level;
+    if (!level || level.bossDefeated) return;
     this.audio.victory();
     this.audio.setMode(null);
-    this.level.bossDefeated = true;
+    level.bossDefeated = true;
     // решта зомбі святково "здається" — дитину ніхто не вб'є під час салюту
     for (const zb of [...this.level.zombies.list]) {
       if (zb.state !== 'dead') zb.damage(99999, null, false);
@@ -6328,14 +6410,33 @@ class Game {
     let burstN = 0;
     if (this._burstIv) clearInterval(this._burstIv);
     const burstIv = this._burstIv = setInterval(() => {
-      if (!this.level || burstN++ > 10) { clearInterval(burstIv); this._burstIv = null; return; }
+      if (this.level !== level || burstN++ > 10) {
+        clearInterval(burstIv);
+        if (this._burstIv === burstIv) this._burstIv = null;
+        return;
+      }
       const bx = x + (Math.random() - 0.5) * 20;
       const bz = z + (Math.random() - 0.5) * 20;
       eff.burst(new THREE.Vector3(bx, world.groundH(bx, bz) + 6 + Math.random() * 6, bz),
         [0xffd23f, 0x4cff7a, 0x44ccff, 0xff5d73][burstN % 4], 14,
         { speed: 5, up: 2, life: 1.1, size: 1.4 });
     }, 220);
-    setTimeout(() => this._showVictory(), 2400);
+    this._scheduleVictory(level, 2400);
+  }
+
+  // Під час салюту ще можна зібрати монети. На виході чи згортанні
+  // вкладки записуємо виграш одразу, поки працює сейв саме цього рівня.
+  _scheduleVictory(level, delay) {
+    if (level !== this.level || this.victoryShown || level.winTimer != null) return;
+    level.winTimer = setTimeout(() => this._settleVictory(level), delay);
+    if (document.hidden) this._settleVictory(level);
+  }
+
+  _settleVictory(level = this.level) {
+    if (level?.winTimer == null) return;
+    clearTimeout(level.winTimer);
+    level.winTimer = null;
+    if (level === this.level && !this.victoryShown) this._showVictory();
   }
 
   // 🏆 v305: екрани кінця винесено у src/ui/endscreens.js — делегати лишають назви методів
@@ -6381,8 +6482,13 @@ class Game {
     this._step(Math.min(real, 0.05), skipRender);
   }
 
-  _step(dt, skipRender, timerDt = dt) {
-    timerDt = Math.min(timerDt, dt);
+  // Реальний час між кадрами. Кроки симуляції обмежені 50 мс, а фоновий
+  // тікер кооперативу може виконати кілька кроків без єдиного рендеру.
+  _measureFrame(now) {
+    const last = this._renderAt;
+    this._renderAt = now;
+    if (last == null || now <= last) return;
+    const dt = (now - last) / 1000;
     this._fpsAcc += dt;
     this._fpsN++;
     if (this._fpsAcc >= 1) {
@@ -6424,19 +6530,34 @@ class Game {
         this._highFpsSec = 0;
       }
     }
+  }
+
+  _step(dt, skipRender, timerDt = dt) {
+    timerDt = Math.min(timerDt, dt);
+    if (this.state === 'globe' && this.hq.viewer?.open) {
+      this._renderAt = null;
+      this.input.postUpdate();
+      return;
+    }
+    if (!skipRender) this._measureFrame(performance.now());
     // тіні оновлюємо через кадр — для мультяшного стилю 30 Гц непомітно
-    if ((this._shadowFrame = (this._shadowFrame + 1) % 2) === 0) {
+    if (!skipRender && (this._shadowFrame = (this._shadowFrame + 1) % 2) === 0) {
       this.renderer.shadowMap.needsUpdate = true;
     }
 
     if (this.state === 'globe') {
-      this.globe.update(dt);
-      if (!skipRender) this.renderer.render(this.globe.scene, this.globe.camera);
+      // Екран завантаження повністю непрозорий. При прямому вході
+      // у країну не компілюємо та не малюємо прихований глобус.
+      if (!this._startingLevel) {
+        this.globe.update(dt);
+        if (!skipRender) this.renderer.render(this.globe.scene, this.globe.camera);
+      }
     } else if (this.state === 'hqbase') {
       this.hqbase.update(dt);
       if (!skipRender) this.renderer.render(this.hqbase.scene, this.hqbase.camera);
     } else if (this.state === 'level' && this.level) {
       const isCoop = !!this.level.net;
+      const sunny = this.level.missions?.sunny;
       // кооп: пауза/магазин ховають керування, але світ ЖИВЕ (інші ж грають!)
       // 🎁 v294: соло-церемонія скрині морозить сим (як draft) — fullscreen-оверлей інакше
       // ковтав би постріли посеред бою (мегабокс/еліт/золото). Тап-пропуск працює на DOM-кліку.
@@ -6446,7 +6567,7 @@ class Game {
       const simDt = dt * hitstopScale;
       if (!blocked) {
         const alive = this.level.player.health > 0;
-        const allowControl = (this.input.locked || this.testMode || this.input.touchMode)
+        const allowControl = !sunny?.camera && (this.input.locked || this.testMode || this.input.touchMode)
           && this.deathT < 0 && alive
           && !(isCoop && (this.paused || this.shop.isOpen));
         if (this.level.customMap && this.level.customMap.editor) {
@@ -6504,7 +6625,16 @@ class Game {
       }
       if (this.level.net) this.level.net.update(dt);
       this.hud.update(dt);
-      if (!skipRender) this.renderer.render(this.level.scene, this.level.player.camera);
+      if (!skipRender) {
+        const { player, zombies } = this.level;
+        const eye = (sunny?.camera || player.camera).position;
+        const manor=this.level.world.zombieManor;
+        if(manor)palaceVisibility(manor,zombies.list,eye,this.level.mirror);
+        for (const z of zombies.list) if (z.rig?.lods&&!z.occludedByHall) setRigDetail(z.rig, eye);
+        setRigDetail(player.rig, eye);
+        if (sunny?.camera) sunny.render(this.renderer);
+        else this.renderer.render(this.level.scene, player.camera);
+      }
     }
     this.input.postUpdate();
   }

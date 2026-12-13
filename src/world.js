@@ -2,10 +2,79 @@
 import * as THREE from 'three';
 import { t } from './i18n.js';
 import { toonMat, bakeGroupMeshes } from './renderkit.js';
-import { makeFBM, smoothstep, lerp, clamp, distToSeg, closestRaySeg, RNG } from './utils.js';
+import { makeFBM, smoothstep, lerp, clamp, distToSeg, closestRaySeg, RNG, disposeObject } from './utils.js';
 import { BIOMES } from './countries.js';
+import { Foliage } from './foliage.js';
+import { drapeRoads, streetLights, desertLanterns } from './landscape/roads.js';
+import {romanRuins} from './landscape/antiquity.js';
+import {patisserie} from './landscape/cafe.js';
+import {bazaarMarket,teaCourt} from './landscape/istanbul.js';
+import { longboat } from './landscape/north.js';
+import { pier, port, ferryTerminal } from './landscape/quay.js';
+import { crossings, bridgeAt, buildBridges, riverStrip, bankHeight, ripples } from './landscape/crossings.js';
+import {plateau, terrace, ledge, pyramidJump} from './landscape/giza.js';
+import { pyramidEntrance, sphinx, torii, pagoda } from './landscape/temples.js';
+import { wallRidge, rampLevel, ridgePlan } from './landscape/ridge.js';
+import { cityGate, balloonStation, plaza } from './landscape/europe.js';
+import { roomPlan, roomSpots, furnish } from './landscape/rooms.js';
+import { house, shelter, store } from './landscape/houses.js';
+import { buildStation } from './landscape/towers.js';
+import { approach, onApproach } from './landscape/arrival.js';
+import { bakeContact, makePalms } from './landscape/gardens.js';
+import {courtBase,countryCourt} from './landscape/courts.js';
+import {forumBase, buildStadium, standTop} from './landscape/stadium.js';
+import { palace } from './landscape/palace.js';
+import { castle } from './landscape/castle.js';
+import { District } from './landscape/district.js';
+import { barrelSpots, jumpPosition, roofCaches, rooftopLaunch } from './landscape/placement.js';
+import { chest, freight, trampoline } from './landscape/cargo.js';
+import { countryTexture, paintSky } from './landscape/atmosphere.js';
 
 const GKEY = (cx, cz) => (cx + 512) * 4096 + (cz + 512);
+
+// Рельєф змінюється лише в смузі 6 м від осі, відтінок ґрунту — до 9 м.
+// Відбираємо сегменти із запасом в усіх сусідніх клітинах. Для карти
+// маршруту та розстановки будинків roadDist лишається точною на будь-якій відстані.
+const ROAD_RADIUS = 10;
+function indexRoads(segments) {
+  const cells = new Map();
+  for (const edge of segments) {
+    const [x,z,u,v] = edge;
+    const right = Math.floor((Math.max(x,u)+ROAD_RADIUS)/16);
+    const far = Math.floor((Math.max(z,v)+ROAD_RADIUS)/16);
+    for (let i=Math.floor((Math.min(x,u)-ROAD_RADIUS)/16);i<=right;i++) {
+      for (let j=Math.floor((Math.min(z,v)-ROAD_RADIUS)/16);j<=far;j++) {
+        const key = GKEY(i,j);
+        const list = cells.get(key);
+        if (list) list.push(edge);
+        else cells.set(key,[edge]);
+      }
+    }
+  }
+  return cells;
+}
+
+// У межах будинку вирівнюємо ґрунт перед запіканням сітки. На схилах
+// основа заглиблюється до землі. Стежка біля порога теж лишається прохідною.
+function indexHomeSites(w) {
+  const cells=new Map();
+  // Запас під ребро найрідшої сітки. Однаковий на всіх рівнях якості.
+  const inner=4.91+.43*Math.max(460,w.layout.BOUND*2+60)/130;
+  const outer=inner+3.45;
+  w._homeInner=inner*inner;
+  w._homeOuter=outer*outer;
+  for(const p of w.map.houses){
+    if(!p.enterable||p.skipAuto)continue;
+    const site={x:p.x,z:p.z,y:w.groundH(p.x,p.z)};
+    for(let i=Math.floor((p.x-outer)/16);i<=Math.floor((p.x+outer)/16);i++)
+      for(let j=Math.floor((p.z-outer)/16);j<=Math.floor((p.z+outer)/16);j++){
+        const key=GKEY(i,j);
+        if(!cells.has(key))cells.set(key,[]);
+        cells.get(key).push(site);
+      }
+  }
+  return cells;
+}
 
 // 🌊 Ріки. Вода — ПЛАСКА стрічка на rv.level (корабель у Туреччині тримається
 // ватерлінії), тому дно мусить бути пласким під УСІЄЮ стрічкою: інакше берег
@@ -14,10 +83,80 @@ const GKEY = (cx, cz) => (cx + 512) * 4096 + (cz + 512);
 const RIVER_HALF = 0.82;               // піврозмір водної стрічки і плаского дна
 const RIVER_BANK = RIVER_HALF + 0.55;  // далі берег плавно зливається з рельєфом
 
+// Одне полотно на кожен із двох наявних мешів. Декор має власний генератор,
+// щоб зміна кількості камінців не зрушувала будинки, лут чи спавн.
+function summerTexture(road) {
+  const rng = new RNG(road ? 7921 : 7922);
+  const canvas = document.createElement('canvas');
+  const w = canvas.width = 256;
+  const h = canvas.height = road ? 1024 : 256;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = road ? '#c59c6c' : '#f5fae8';
+  ctx.fillRect(0, 0, w, h);
+  if (road) {
+    // Обидві колії трохи петляють разом. Початок і кінець плитки збігаються.
+    const strip = (center, width, color, sway) => {
+      ctx.beginPath();
+      for (const side of [-1, 1]) {
+        for (let i = 0; i <= 80; i++) {
+          const f = side < 0 ? i / 80 : 1 - i / 80;
+          const a = f * Math.PI * 2;
+          const bend = 4 * Math.sin(a * 2) + 2 * Math.sin(a * 5);
+          const wobble = i === 0 || i === 80 ? 0 : rng.range(-sway, sway);
+          ctx.lineTo(center + bend + side * width + wobble, f * h);
+        }
+      }
+      ctx.fillStyle = color;
+      ctx.fill();
+    };
+    for (const x of [0, w]) {
+      strip(x, 32, '#ae855b', 8);
+      strip(x, 18, '#938050', 6);
+      strip(x, 8, '#799740', 5);
+    }
+    for (const x of [79, 177]) {
+      strip(x, 17, '#d1ad7c', 4);
+      strip(x, 12, '#aa7e53', 3);
+      strip(x + 2, 9, '#b88e5e', 2);
+    }
+  }
+  // Кольорові грані ґрунту, листочки на лузі та камінці з освітленим краєм.
+  const fleck = (x, y, rx, ry, color) => {
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(x - rx, y);
+    ctx.lineTo(x - rx * 0.4, y - ry);
+    ctx.lineTo(x + rx * 0.65, y - ry * 0.7);
+    ctx.lineTo(x + rx, y + ry * 0.45);
+    ctx.lineTo(x - rx * 0.25, y + ry);
+    ctx.fill();
+  };
+  for (let i = 0; i < (road ? 900 : 320); i++) {
+    const x = rng.range(0, w), y = rng.range(0, h);
+    const r = rng.range(1, i % 5 ? 5 : 18);
+    const color = road ? rng.pick(['#79452232', '#ffdf9950']) : rng.pick(['#6a905037', '#ffffab72']);
+    fleck(x, y, r, r * rng.range(0.45, 1.2), color);
+  }
+  if (road) {
+    for (let i = 0; i < 250; i++) {
+      const x = rng.range(8, w - 8), y = rng.range(6, h - 6);
+      const r = rng.range(0.8, Math.abs(x - 128) > 85 ? 5 : 3.4);
+      fleck(x - r * 0.32, y, r * 1.2, r, '#7351339c');
+      fleck(x, y, r, r * 0.9, rng.pick(['#e8c995', '#dbae76', '#c29467']));
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
 export class World {
-  constructor(scene, seed = 1377, biome = null, map = null, quality = null) {
+  constructor(scene, seed = 1377, biome = null, map = null, quality = null, scenery = null) {
+    this.scenery=scenery;
     this.scene = scene;
     this.biome = biome || BIOMES.summer;
+    this.summerFields = this.biome === BIOMES.summer && !map?.custom;
     this.map = map;
     this.quality = quality || { shadow: 2048, snow: 380, lights: true };
     // layout сумісний зі старим глобальним LAYOUT: BOUND, SPAWN + сайти місій
@@ -25,13 +164,15 @@ export class World {
       { BOUND: map.bound, SPAWN: map.spawn },
       map.sites
     );
-    this.roads = map.roads;
+    if(map.art==='CHN'&&!map.custom&&map.landmarkParams?.greatwall)this.wallPlan=ridgePlan(map);
+    this.roads = this.wallPlan?[...map.roads,...this.wallPlan.roads]:map.roads;
     this.roadSegs = [];
     for (const line of this.roads) {
       for (let i = 0; i < line.length - 1; i++) {
         this.roadSegs.push([line[i][0], line[i][1], line[i + 1][0], line[i + 1][1]]);
       }
     }
+    this.roadCells = indexRoads(this.roadSegs);
     this.rng = new RNG(seed);
     this.fbmLow = makeFBM(seed, 2);
     this.fbmHi = makeFBM(seed + 7, 2);
@@ -45,6 +186,19 @@ export class World {
       ...r,
       segs: r.pts.slice(0, -1).map((p, i) => [p[0], p[1], r.pts[i + 1][0], r.pts[i + 1][1]]),
     }));
+    // Усі розміри Босфору мають одну ватерлінію. Сухий вихід завжди на
+    // східному березі, за краєм води навіть на найбільшій карті.
+    this.bridges = crossings(map, this.rivers);
+    const river = this.rivers[0];
+    if (river && map.storySites?.shipDock && map.storySites.rescueShore) {
+      this.ports = [map.storySites.shipDock, map.storySites.rescueShore].map(site => ({
+        site, bankX: river.pts[0][0] + river.width * RIVER_HALF, top: river.level + 1.1,
+      }));
+      for (const port of this.ports) port.landingX = Math.max(port.bankX + 2.4, port.site.x + 7);
+    }
+    this.jetties=[];
+    this.landings=this.ports;
+    if(map.art==='PRT'&&!map.custom)port(this,RIVER_HALF);
     this.colliders = []; // {x, z, r} — для руху
     this._collideOut = { x: 0, z: 0 }; // scratch для collide() — без алокацій щокадру
     this._sbP0 = new THREE.Vector3(); // scratch для shotBlockDist (без алокацій щокадру)
@@ -58,9 +212,12 @@ export class World {
     this.grid = new Map();
     this.time = 0;
     this.animatedFlags = [];
+    this.foliage = new Foliage();
+    this.art = map.art && !map.custom ? new District(this) : null;
     this.lootSpots = [];       // лут всередині будинків (спавниться main-ом після Effects)
     this.surpriseSpots = [];   // зомбі-сюрпризи в будинках
     this.floors = [];          // підлоги будинків — підвищують рівень "землі" всередині
+    this.entrances = [];       // геометрія справжніх прорізів для руху зомбі
     this.iceZone = map.ice || null;
     this.jumpPads = [];
     this.spinners = [];        // обертові елементи (лопаті млина тощо)
@@ -69,7 +226,22 @@ export class World {
     this.scene.add(this.staticGroup);
     this._buildLights();
     this._buildSky();
+    this.forum=forumBase(this);
+    this.court=this.finaleGround=courtBase(this);
+    if(this.art&&map.landmarkParams?.zombieManor){
+      const hall=map.landmarkParams.zombieManor;
+      this._palace={...hall,y:this.groundH(hall.x,hall.z)};
+    }
+    if(this.art&&map.landmarkParams?.railDepot){
+      const depot=map.landmarkParams.railDepot;
+      this._railBed={...depot,y:this.groundH(depot.x,depot.z)};
+    }
+    this.pyramids=plateau(this);
+    if(this.art)this._homeSites=indexHomeSites(this);
     this._buildTerrain();
+    if (this.ports) this._buildPiers();
+    if(this.quay)pier(this);
+    if (this.bridges.length && this.art) buildBridges(this);
     if (!map.custom) this._buildRoads();
     if (!map.custom) this._buildVegetation();
     this._buildMapStyle();
@@ -81,7 +253,11 @@ export class World {
       this._buildArena();
     }
     this._buildLandmarks();
+    makePalms(this);
+    if(this.art?.id==='SWE')longboat(this);
     this._buildFun();
+    if(this.art){approach(this);bakeContact(this)}
+    this.barrelSpots=barrelSpots(this);
     this._buildClouds();
     if (this.biome.snowfall) this._buildSnowfall();
     if (this.biome.dustfall) this._buildSnowfall(true);
@@ -103,14 +279,14 @@ export class World {
       castleRuin: () => this._lmCastleRuin(P.castleRuin),
       railDepot: () => this._lmRailDepot(P.railDepot),
       garlandTrees: () => this._lmGarlands(P.garlandTrees),
-      cityGate: () => this._lmCityGate(P.cityGate),
+      cityGate: () => cityGate(this,P.cityGate),
       autobahn: () => this._lmAutobahn(P.autobahn),
       beerGarden: () => this._lmBeerGarden(P.beerGarden),
       eiffelTower: () => this._lmEiffelTower(P.eiffelTower),
       cafe: () => this._lmCafe(P.cafe),
       lavenderField: () => this._lmLavender(P.lavenderField),
       vineyard: () => this._lmVineyard(P.vineyard),
-      balloon: () => this._lmBalloon(P.balloon),
+      balloon: () => balloonStation(this,P.balloon),
       chimneySmoke: () => this._lmChimneySmoke(),
       grandBazaar: () => this._lmGrandBazaar(P.grandBazaar),
       galataTower: () => this._lmGalataTower(P.galataTower),
@@ -119,12 +295,12 @@ export class World {
       pyramids: () => this._lmPyramids(P.pyramids),
       sphinx: () => this._lmSphinx(P.sphinx),
       oasis: () => this._lmOasis(P.oasis),
-      bullring: () => this._lmBullring(P.bullring),
-      plazaFountain: () => this._lmPlazaFountain(P.plazaFountain),
+      bullring: () => buildStadium(this),
+      plazaFountain: () => plaza(this,P.plazaFountain),
       oliveGrove: () => this._lmOliveGrove(P.oliveGrove),
       cathedral: () => this._lmCathedral(P.cathedral),
       zombieManor: () => this._lmZombieManor(P.zombieManor),
-      colosseum: () => this._lmColosseum(P.colosseum),
+      colosseum: () => buildStadium(this),
       leaningTower: () => this._lmLeaningTower(P.leaningTower),
       romanRuins: () => this._lmRomanRuins(P.romanRuins),
       torii: () => this._lmTorii(P.torii),
@@ -139,103 +315,39 @@ export class World {
   }
 
   // ⛩️ Ворота торії на вʼїзді в село: дві червоні колони + дві поперечні балки.
-  _lmTorii({ x, z }) {
-    const gy = this.groundH(x, z);
-    const redM = toonMat(0xd6402c);
-    const blackM = toonMat(0x2a211e);
-    const H = 6.0, SPAN = 5.0;
-    for (const sx of [-1, 1]) {
-      const pillar = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.42, H, 10), redM);
-      pillar.position.set(x + sx * SPAN, gy + H / 2, z);
-      pillar.castShadow = true;
-      this.staticGroup.add(pillar);
-      this._addCollider(x + sx * SPAN, z, 0.5, gy + H, 0.4);
-    }
-    const kasagi = new THREE.Mesh(new THREE.BoxGeometry(SPAN * 2 + 3.0, 0.55, 0.9), blackM); // верхня балка
-    kasagi.position.set(x, gy + H + 0.2, z);
-    const nuki = new THREE.Mesh(new THREE.BoxGeometry(SPAN * 2 + 0.6, 0.4, 0.6), redM);        // нижня балка
-    nuki.position.set(x, gy + H - 1.1, z);
-    const plaque = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.9, 0.16), toonMat(0xf0e4d0));
-    plaque.position.set(x, gy + H - 0.5, z + 0.35);
-    this.staticGroup.add(kasagi, nuki, plaque);
-    this._makeSign(x + 3.5, z + 2, t('ВОРОТА ТОРІЇ'), 0);
+  _lmTorii(site) {
+    torii(this,site);
+    this._makeSign(site.x + 3.5, site.z + 2, t('ВОРОТА ТОРІЇ'), 0);
   }
 
-  // 🏯 Свята пагода: пʼятиярусна вежа з червоними дахами (суцільний орієнтир).
-  _lmPagoda({ x, z }) {
-    const gy = this.groundH(x, z);
-    const wallM = toonMat(0xefe7da);
-    const roofM = toonMat(0xc0392b);
-    const TIERS = 5;
-    let w = 9, y = gy;
-    for (let i = 0; i < TIERS; i++) {
-      const h = 2.0;
-      const body = new THREE.Mesh(new THREE.BoxGeometry(w, h, w), wallM);
-      body.position.set(x, y + h / 2, z);
-      body.castShadow = i % 2 === 0;
-      body.receiveShadow = true;
-      const roof = new THREE.Mesh(this._prismGeo(w + 2.4, 1.1, w + 2.4), roofM);
-      roof.position.set(x, y + h + 0.55, z);
-      roof.castShadow = true;
-      this.staticGroup.add(body, roof);
-      y += h + 1.0;
-      w *= 0.82;
-    }
-    const spire = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.18, 2.2, 8), toonMat(0xffd23f, 0xcc8800, 0.3));
-    spire.position.set(x, y + 1.0, z);
-    this.staticGroup.add(spire);
-    this._addCollider(x, z, 5.0, gy + 13, 4.6); // суцільна вежа — крізь неї не пройти
-    this._makeSign(x + 7, z + 7, t('СВЯТА ПАГОДА'), 0.5);
+  _lmPagoda(site) {
+    pagoda(this,site);
+    this._makeSign(site.x + 7, site.z + 7, t('СВЯТА ПАГОДА'), .5);
   }
 
   // 🧱 Сегмент Великої стіни: масивний мур із зубчастим парапетом + сторожова башта.
   // Суцільний орієнтир — крізь стіну не пройти. НЕ мутуємо спільні матеріали.
   _lmGreatWall({ x, z }) {
     const stoneM = toonMat(0x9a8e78);
-    const trimM = toonMat(0x847862);
-    const roofM = toonMat(0xc0392b);
     const LEN = 22, H = 7, T = 4; // довжина / висота / товщина муру
-    // Мур стоїть на хребті, а це суцільні коробки на ОДНІЙ позначці: за висотою
-    // центру нижній кінець і башта висіли в повітрі. Беремо найнижчу землю під
-    // усім муром — верх опускається, зате основа скрізь у ґрунті.
-    // (крок 1 м уздовж усього муру і башти на кінці — 6×6, тому dz до ±3)
-    let gy = Infinity;
-    for (let i = -LEN / 2; i <= LEN / 2 + 4; i += 1) {
-      for (const dz of [-3, 0, 3]) gy = Math.min(gy, this.groundH(x + i, z + dz));
+    // Низ і верх муру вимірюються окремо. На крутому схилі верхівка
+    // не занурюється у гребінь, а під нижнім краєм немає порожнини.
+    let low = Infinity, high = -Infinity;
+    for (let i=-LEN/2;i<=LEN/2+4;i+=.5) {
+      for (let dz=-3;dz<=3;dz+=.5) {
+        const sample=this.groundH(x+i,z+dz);
+        low=Math.min(low,sample-.27);
+        high=Math.max(high,sample);
+      }
     }
-    const wall = new THREE.Mesh(new THREE.BoxGeometry(LEN, H, T), stoneM);
-    wall.position.set(x, gy + H / 2, z);
+    const gy=high-.46;
+    const wall = new THREE.Mesh(new THREE.BoxGeometry(LEN, gy+H-low, T), stoneM);
+    wall.position.set(x,(gy+H+low)/2,z);
     wall.castShadow = true;
     wall.receiveShadow = true;
     this.staticGroup.add(wall);
-    // зубчастий парапет (мерлони з обох боків)
-    for (let i = -4; i <= 4; i++) {
-      for (const mz of [-T / 2 + 0.35, T / 2 - 0.35]) {
-        const merlon = new THREE.Mesh(new THREE.BoxGeometry(1.4, 1.1, 0.55), trimM);
-        merlon.position.set(x + i * 2.2, gy + H + 0.55, z + mz);
-        this.staticGroup.add(merlon);
-      }
-    }
-    // сторожова башта на одному кінці
-    const tx = x + LEN / 2 - 1.5;
-    const tower = new THREE.Mesh(new THREE.BoxGeometry(6, H + 5, 6), stoneM);
-    tower.position.set(tx, gy + (H + 5) / 2, z);
-    tower.castShadow = true;
-    tower.receiveShadow = true;
-    const tRoof = new THREE.Mesh(this._prismGeo(7.6, 1.6, 7.6), roofM);
-    tRoof.position.set(tx, gy + H + 5 + 0.8, z);
-    tRoof.castShadow = true;
-    this.staticGroup.add(tower, tRoof);
-    for (const sx of [-1, 1]) {
-      for (const sz of [-1, 1]) {
-        const c = new THREE.Mesh(new THREE.BoxGeometry(1.2, 1.0, 1.2), trimM);
-        c.position.set(tx + sx * 2.0, gy + H + 5 + 0.5, z + sz * 2.0);
-        this.staticGroup.add(c);
-      }
-    }
-    this._addCollider(x, z, LEN / 2 + 0.3, gy + H, T / 2 + 0.3); // суцільний мур
-    this._addCollider(tx, z, 3.2, gy + H + 5, 3.0);               // башта
-    this._makeSign(x - LEN / 2 + 2, z + T / 2 + 2, t('ВЕЛИКА СТІНА'), 0.4);
+    if(this.art)wallRidge(this,{x,z},gy);
+    else for(let j=-10;j<=10;j+=2)this._addCollider(x+j,z,2.276,gy+H,2);
   }
 
   // 🌋 Вулкан: темний зрізаний конус + розпечений кратер і патьоки лави (emissive),
@@ -309,63 +421,6 @@ export class World {
   }
 
   // 🏛 міська брама: дві вежі, арка-місток нагорі (можна вилізти батутом!)
-  _lmCityGate({ x, z }) {
-    const gy = this.groundH(x, z);
-    const stoneM = toonMat(0xd8cdbb);
-    const trimM = toonMat(0xb0a080);
-    const roofM = toonMat(0x6b4a3a);
-    for (const side of [-1, 1]) {
-      const tx = x + side * 6;
-      const tower = new THREE.Mesh(new THREE.BoxGeometry(4, 9, 4), stoneM);
-      tower.position.set(tx, gy + 4.5, z);
-      tower.castShadow = true;
-      const cap = new THREE.Mesh(new THREE.ConeGeometry(3, 2.6, 4), roofM);
-      cap.position.set(tx, gy + 10.3, z);
-      cap.rotation.y = Math.PI / 4;
-      cap.castShadow = true;
-      this.staticGroup.add(tower, cap);
-      // вікна-бійниці (гравець під'їжджає з півдня, +z — прикрашаємо обидва боки)
-      for (const wy of [3, 6]) {
-        for (const wz of [-2.05, 2.05]) {
-          const win = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.9, 0.2), toonMat(0x46506b));
-          win.position.set(tx, gy + wy, z + wz);
-          this.staticGroup.add(win);
-        }
-      }
-      this._addCollider(tx, z, 2.6, gy + 9, 2.4);
-    }
-    // арка-місток зверху (на неї веде батут)
-    const bridge = new THREE.Mesh(new THREE.BoxGeometry(9, 1.2, 3.4), trimM);
-    bridge.position.set(x, gy + 8, z);
-    bridge.castShadow = true;
-    this.staticGroup.add(bridge);
-    // зубці на містку (з обох боків)
-    for (let i = -3; i <= 3; i++) {
-      for (const mz of [-1.6, 1.6]) {
-        const merlon = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.7, 0.3), trimM);
-        merlon.position.set(x + i * 1.3, gy + 8.9, z + mz);
-        this.staticGroup.add(merlon);
-      }
-    }
-    // герб над аркою (з боку в'їзду)
-    const crest = new THREE.Mesh(new THREE.CylinderGeometry(0.8, 0.8, 0.15, 6), toonMat(0xffd23f, 0xcc8800, 0.2));
-    crest.rotation.x = Math.PI / 2;
-    crest.position.set(x, gy + 6.8, z + 1.8);
-    this.staticGroup.add(crest);
-    // вертикальні прапори-банери на вежах (чорний-червоний-золотий)
-    for (const side of [-1, 1]) {
-      const cols = [0x2a2a2a, 0xd84f4f, 0xffd23f];
-      for (let i = 0; i < 3; i++) {
-        const strip = new THREE.Mesh(new THREE.BoxGeometry(1.4, 1.1, 0.08), toonMat(cols[i]));
-        strip.position.set(x + side * 6, gy + 6.4 - i * 1.1, z + 2.1);
-        this.staticGroup.add(strip);
-      }
-    }
-    // верх брами — поверхня, на якій можна стояти
-    this.floors.push({ x, z, ry: 0, w: 9, d: 3.4, top: gy + 8.6 });
-    this._makeSign(x + 8, z + 4, this.biome.signText, 0.3);
-  }
-
   // 🚗 автобан: покинуті машини (на дахи можна стрибати!)
   _lmAutobahn({ z, from, to }) {
     const carCols = [0xd84f4f, 0x4a8ad4, 0xe2c044, 0x57b83e, 0x8d6bb8, 0xd8d8d8];
@@ -381,10 +436,12 @@ export class World {
     for (let x = from + 14; x < to - 10; x += rng.range(13, 22)) {
       const off = rng.range(-2.2, 2.2);
       const ry = (off > 0 ? 0 : Math.PI) + rng.range(-0.5, 0.5);
-      this._makeCar(x, z + off, ry, carCols[i++ % carCols.length]);
+      const lane=z+(off>0?1:-1)*(3.828+.435*Math.abs(off));
+      if(this.roadDist(x,lane)<2.987||Math.abs(x)<6.91||Math.abs(x-(from+(to-from)*.55))<7.9)continue;
+      this._makeCar(x,lane,ry,carCols[i++%carCols.length]);
     }
     // один шкільний автобус — великий, з даху чудовий огляд
-    this._makeBus(from + (to - from) * 0.55, z - 1, 0.25);
+    this._makeBus(from+(to-from)*.55,z+4.411,.156);
   }
 
   _makeCar(x, z, ry, color) {
@@ -534,6 +591,35 @@ export class World {
   // 🗼 Ейфелева вежа: батутами на самий верх, нагорі — скарб!
   _lmEiffelTower({ x, z }) {
     const gy = this.groundH(x, z);
+    if(this.scenery?.name==='paris')this.scenery.place(this.scene,'eiffel',x,gy,z,93);
+    else this._legacyEiffel(x,gy,z);
+    for(const i of [-1,1])for(const j of [-1,1]){
+      this._addCollider(x+i*4.783,z+j*4.783,1.214,gy+8.87,.821);
+      // Опори над оглядовим майданчиком не перекривають прохід під аркою.
+      this.colliders.push({x:x+i*3.179,z:z+j*3.179,r:.626,base:gy+10.294,top:gy+13.404});
+    }
+    this.floors.push({x,z,ry:0,w:9.5,d:9.5,top:gy+10.65},
+      {x:x+5.589,z,w:2.045,d:3.167,ry:0,top:gy+10.65},
+      {x,z,ry:0,w:5.5,d:5.5,top:gy+19.6});
+    this.colliders.push({x,z,r:.909,base:gy+19.2,top:gy+25.67});
+    const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.3, 8, 6),
+      new THREE.MeshToonMaterial({ color: 0xffd23f, gradientMap: toonMat(0).gradientMap, emissive: 0xffaa00, emissiveIntensity: 1.2 }));
+    beacon.position.set(x, gy + 26.5, z);
+    this.scene.add(beacon);
+    const gallery={x,z:z+2.826,y:gy+10.65};
+    const summit={x:x+1.904,z,y:gy+19.6};
+    const pad={x:x+5.172,z,y:gy+10.65,power:21.5,cd:0,goal:summit};
+    pad.platform=trampoline(this,pad,pad.y,summit);
+    this.jumpPads.push(pad);
+    this.observation={gallery,summit,pad};
+    this.lootSpots.push(
+      {x:x+1.909,z,y:summit.y,type:'coins'},
+      {x:x-1.91,z,y:summit.y,type:'grenade'},
+      {x,z:z-1.901,y:summit.y,type:'rage'});
+    this._makeSign(x+7,z+7,t('ВЕЖА: СКАРБ НАГОРІ!'),.5);
+  }
+
+  _legacyEiffel(x,gy,z){
     const ironM = toonMat(0x6e5a4a);
     const ironM2 = toonMat(0x7d6850);
     // 4 вигнуті ноги (сегментами)
@@ -554,7 +640,6 @@ export class World {
         this.staticGroup.add(leg);
         px = sx * r1; pz = sz * r1;
       }
-      this._addCollider(x + sx * 4.6, z + sz * 4.6, 0.9, gy + 7, 0.6);
     }
     // поперечні балки-хрестовини між ногами (низ)
     for (const side of [-1, 1]) {
@@ -579,7 +664,6 @@ export class World {
     p1.position.set(x, gy + 10.3, z);
     p1.castShadow = true;
     this.staticGroup.add(p1);
-    this.floors.push({ x, z, ry: 0, w: 9.5, d: 9.5, top: gy + 10.65 });
     // перила 1-го ярусу
     for (const [ox, oz, w, d] of [[0, -4.6, 9.4, 0.15], [0, 4.6, 9.4, 0.15], [-4.6, 0, 0.15, 9.4], [4.6, 0, 0.15, 9.4]]) {
       const rail = new THREE.Mesh(new THREE.BoxGeometry(w, 0.9, d), ironM2);
@@ -596,7 +680,6 @@ export class World {
     p2.position.set(x, gy + 19.3, z);
     p2.castShadow = true;
     this.staticGroup.add(p2);
-    this.floors.push({ x, z, ry: 0, w: 5.5, d: 5.5, top: gy + 19.6 });
     for (const [ox, oz, w, d] of [[0, -2.6, 5.4, 0.15], [0, 2.6, 5.4, 0.15], [-2.6, 0, 0.15, 5.4], [2.6, 0, 0.15, 5.4]]) {
       const rail = new THREE.Mesh(new THREE.BoxGeometry(w, 0.9, d), ironM2);
       rail.position.set(x + ox, gy + 20.1, z + oz);
@@ -607,27 +690,14 @@ export class World {
     spike.position.set(x, gy + 23, z);
     spike.castShadow = true;
     this.staticGroup.add(spike);
-    const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.3, 8, 6),
-      new THREE.MeshToonMaterial({ color: 0xffd23f, gradientMap: toonMat(0).gradientMap, emissive: 0xffaa00, emissiveIntensity: 1.2 }));
-    beacon.position.set(x, gy + 26.5, z);
-    this.scene.add(beacon);
-    // батут на 1-му ярусі веде на 2-й
-    this.jumpPads.push({ x: x + 2.8, z: z + 2.8, y: gy + 10.65, power: 20, cd: 0 });
-    const padMesh = new THREE.Mesh(
-      new THREE.CylinderGeometry(1.0, 1.0, 0.18, 18),
-      new THREE.MeshToonMaterial({ color: 0x6fc3ff, emissive: 0x2288cc, emissiveIntensity: 0.5, gradientMap: toonMat(0).gradientMap })
-    );
-    padMesh.position.set(x + 2.8, gy + 10.75, z + 2.8);
-    this.scene.add(padMesh);
-    // 💎 скарб на 2-му ярусі
-    this.lootSpots.push({ x, z, y: gy + 19.65, type: 'coins' });
-    this.lootSpots.push({ x: x + 1, z, y: gy + 19.65, type: 'grenade' });
-    this.lootSpots.push({ x: x - 1, z, y: gy + 19.65, type: 'rage' });
-    this._makeSign(x + 7, z + 7, t('ВЕЖА: СКАРБ НАГОРІ!'), 0.5);
+    const wing=new THREE.Mesh(new THREE.BoxGeometry(2.045,.387,3.167),ironM);
+    wing.position.set(x+5.589,gy+10.4565,z);
+    this.staticGroup.add(wing);
   }
 
   // ☕ кафе з круасанами
   _lmCafe({ x, z }) {
+    if(this.art)return patisserie(this,{x,z});
     const gy = this.groundH(x, z);
     const g = new THREE.Group();
     const woodM = toonMat(0x8a5a32);
@@ -701,7 +771,9 @@ export class World {
       heads.setColorAt(i, col.setHex(this.rng.pick(purples)));
     });
     heads.castShadow = true;
-    this.scene.add(stems, heads);
+    heads.name = 'lavender';
+    this.foliage.add(this.scene, heads, new THREE.CylinderGeometry(.062, .103, .43, 5), 46);
+    this.scene.add(stems);
   }
 
   // 🍇 виноградник: рівні ряди лоз
@@ -758,33 +830,6 @@ export class World {
   }
 
   // 🎈 повітряна куля пливе колами над картою
-  _lmBalloon({ x, z }) {
-    const g = new THREE.Group();
-    const envM = new THREE.MeshToonMaterial({ color: 0xd84f4f, gradientMap: toonMat(0).gradientMap });
-    const env = new THREE.Mesh(new THREE.SphereGeometry(3.2, 14, 12), envM);
-    env.scale.y = 1.15;
-    // смуги
-    for (let i = 0; i < 4; i++) {
-      const stripe = new THREE.Mesh(new THREE.TorusGeometry(3.05, 0.18, 6, 18), toonMat(i % 2 ? 0xffd23f : 0xf5efe0));
-      stripe.rotation.x = Math.PI / 2;
-      stripe.position.y = -0.8 + i * 0.9;
-      stripe.scale.setScalar(1 - Math.abs(i - 1.5) * 0.12);
-      g.add(stripe);
-    }
-    const basket = new THREE.Mesh(new THREE.BoxGeometry(1.4, 1.0, 1.4), toonMat(0x8a5a32));
-    basket.position.y = -4.6;
-    for (const [rx, rz] of [[-0.6, -0.6], [0.6, -0.6], [-0.6, 0.6], [0.6, 0.6]]) {
-      const rope = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 1.6, 4), toonMat(0x5e4530));
-      rope.position.set(rx, -3.8, rz);
-      g.add(rope);
-    }
-    g.add(env, basket);
-    g.position.set(x, 40, z);
-    this.scene.add(g);
-    this.balloon = { g, cx: x, cz: z, ph: 0 };
-  }
-
-  // 🌻 соняшникове поле
   _lmSunflowers({ x, z, w, d }) {
     const pts = [];
     for (let gx = -w / 2; gx < w / 2; gx += 1.7) {
@@ -795,25 +840,58 @@ export class World {
         pts.push([px, pz, this.rng.range(1.2, 1.7)]);
       }
     }
-    const stemGeo = new THREE.CylinderGeometry(0.045, 0.06, 1, 5);
-    const stems = new THREE.InstancedMesh(stemGeo, toonMat(0x3f8f2f), pts.length);
-    const petalGeo = new THREE.CylinderGeometry(0.3, 0.3, 0.06, 10);
-    const petalM = new THREE.MeshToonMaterial({ color: 0xffd23f, gradientMap: toonMat(0).gradientMap });
+    // Кілька куртин обабіч в'їзду в село. Окремий генератор не зсуває
+    // ігровий RNG. Квіти разом з полем вкладаються у ті ж три виклики.
+    const rng = new RNG(3047);
+    const start = this.map.spawn;
+    for (const side of [-1, 1]) {
+      for (let i = 0; i < 53; i++) {
+        const px = start.x + side * rng.range(3.35, 10.1);
+        const pz = start.z - rng.range(3.7, 24);
+        if (this.roadDist(px, pz) < 3) continue;
+        pts.push([px, pz, rng.range(0.78, 1.49)]);
+      }
+    }
+    const stalk = new THREE.Group();
+    const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.023, 0.036, 1, 5), toonMat(0x397633));
+    stalk.add(stem);
+    for (const side of [-1, 1]) {
+      const leaf = new THREE.Mesh(new THREE.OctahedronGeometry(1), toonMat(side > 0 ? 0x85bc36 : 0x5ca336));
+      leaf.position.set(side * 0.121, 0.019 + side * 0.107, 0);
+      leaf.scale.set(0.18, 0.032, 0.103);
+      leaf.rotation.z = side * 0.6;
+      stalk.add(leaf);
+    }
+    const baked = bakeGroupMeshes(stalk);
+    const stems = new THREE.InstancedMesh(baked.geometry, baked.material, pts.length);
+    // Віночок із загостреними пелюстками. Лицьова сторона дивиться до дороги.
+    const crown = new THREE.Shape();
+    for (let j = 0; j < 24; j++) {
+      const r = j % 2 ? 0.185 : 0.284;
+      const a = Math.PI * j / 12;
+      if (!j) crown.moveTo(r, 0);
+      else crown.lineTo(r * Math.cos(a), r * Math.sin(a));
+    }
+    const petalGeo = new THREE.ShapeGeometry(crown);
+    const petalM = new THREE.MeshToonMaterial({ color: 0xffc92c, side: THREE.DoubleSide, gradientMap: toonMat(0).gradientMap });
     const petals = new THREE.InstancedMesh(petalGeo, petalM, pts.length);
-    const coreGeo = new THREE.SphereGeometry(0.14, 8, 6);
-    const cores = new THREE.InstancedMesh(coreGeo, toonMat(0x6b4226), pts.length);
+    const coreGeo = new THREE.SphereGeometry(0.142, 7, 4);
+    const cores = new THREE.InstancedMesh(coreGeo, toonMat(0x693719), pts.length);
     const m4 = new THREE.Matrix4();
     const q = new THREE.Quaternion();
     const v = new THREE.Vector3();
     const s = new THREE.Vector3(1, 1, 1);
-    const tilt = new THREE.Quaternion().setFromEuler(new THREE.Euler(Math.PI / 2 - 0.4, 0, 0));
+    const tilt = new THREE.Euler();
     pts.forEach(([px, pz, hgt], i) => {
       const gy = this.groundH(px, pz);
       m4.compose(v.set(px, gy + hgt / 2, pz), q.identity(), s.set(1, hgt, 1));
       stems.setMatrixAt(i, m4);
-      m4.compose(v.set(px, gy + hgt, pz - 0.12), tilt, s.set(1, 1, 1));
+      const yaw = (px < start.x ? 0.33 : -0.33) + rng.range(-0.49, 0.49);
+      q.setFromEuler(tilt.set(rng.range(-0.49, -0.09), yaw, rng.range(-0.35, 0.35)));
+      const r = rng.range(0.72, 1.07);
+      m4.compose(v.set(px, gy + hgt, pz), q, s.set(r, r, r));
       petals.setMatrixAt(i, m4);
-      m4.compose(v.set(px, gy + hgt + 0.04, pz - 0.2), q.identity(), s.set(1, 1, 1));
+      m4.compose(v, q, s.set(r, r, r * 0.44));
       cores.setMatrixAt(i, m4);
     });
     petals.castShadow = true;
@@ -904,42 +982,49 @@ export class World {
   // вітряк з обертовими лопатями
   _lmWindmill({ x, z }) {
     const gy = this.groundH(x, z);
-    const g = new THREE.Group();
-    const base = new THREE.Mesh(new THREE.CylinderGeometry(1.7, 2.4, 7.5, 10), toonMat(0xe8dcc8));
-    base.position.y = 3.75;
-    base.castShadow = true;
-    const roofC = new THREE.Mesh(new THREE.ConeGeometry(2.0, 1.8, 10), toonMat(0xc0563b));
-    roofC.position.y = 8.3;
-    roofC.castShadow = true;
-    const door = new THREE.Mesh(new THREE.BoxGeometry(1.0, 1.7, 0.15), toonMat(0x6b4226));
-    door.position.set(0, 1.05, -2.2);
-    const win = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.7, 0.12), toonMat(0x9fd8ff, 0x4fb8ff, 0.3));
-    win.position.set(0, 5, -2.0);
-    g.add(base, roofC, door, win);
-    g.position.set(x, gy, z);
-    this.staticGroup.add(g);
-    // лопаті — окремо, обертаються (широкі вітрила з планками — видно здалеку)
-    const blades = new THREE.Group();
-    const bladeM = toonMat(0xf5efe0);
-    const frameM = toonMat(0x6e4a26);
-    for (let i = 0; i < 4; i++) {
-      const arm = new THREE.Group();
-      const spar = new THREE.Mesh(new THREE.BoxGeometry(0.26, 4.6, 0.16), frameM);
-      spar.position.y = 2.3;
-      const sail = new THREE.Mesh(new THREE.BoxGeometry(1.5, 3.6, 0.07), bladeM);
-      sail.position.set(0.75, 2.6, 0);
-      arm.add(spar, sail);
-      for (let p = 0; p < 3; p++) {
-        const slat = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.12, 0.1), frameM);
-        slat.position.set(0.75, 1.4 + p * 1.2, 0);
-        arm.add(slat);
+    if(this.scenery?.name==='mill'){
+      this.scenery.place(this.scene,'mill',x,gy,z);
+      const sails=this.scenery.place(this.scene,'sails',x,gy+7.18,z-2.947);
+      this.spinners.push({group:sails,speed:.5,axis:'z'});
+    }else{
+      const g = new THREE.Group();
+      const base = new THREE.Mesh(new THREE.CylinderGeometry(1.7, 2.4, 7.5, 10), toonMat(0xe8dcc8));
+      base.position.y = 3.75;
+      base.castShadow = true;
+      const roofC = new THREE.Mesh(new THREE.ConeGeometry(2.0, 1.8, 10), toonMat(0xc0563b));
+      roofC.position.y = 8.3;
+      roofC.castShadow = true;
+      const door = new THREE.Mesh(new THREE.BoxGeometry(1.0, 1.7, 0.15), toonMat(0x6b4226));
+      door.position.set(0, 1.05, -2.2);
+      const win = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.7, 0.12), toonMat(0x9fd8ff, 0x4fb8ff, 0.3));
+      win.position.set(0, 5, -2.0);
+      g.add(base, roofC, door, win);
+      g.position.set(x, gy, z);
+      this.staticGroup.add(g);
+      // лопаті — окремо, обертаються (широкі вітрила з планками — видно здалеку)
+      const blades = new THREE.Group();
+      const bladeM = toonMat(0xf5efe0);
+      const frameM = toonMat(0x6e4a26);
+      for (let i = 0; i < 4; i++) {
+        const arm = new THREE.Group();
+        const spar = new THREE.Mesh(new THREE.BoxGeometry(0.26, 4.6, 0.16), frameM);
+        spar.position.y = 2.3;
+        const sail = new THREE.Mesh(new THREE.BoxGeometry(1.5, 3.6, 0.07), bladeM);
+        sail.position.set(0.75, 2.6, 0);
+        arm.add(spar, sail);
+        for (let p = 0; p < 3; p++) {
+          const slat = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.12, 0.1), frameM);
+          slat.position.set(0.75, 1.4 + p * 1.2, 0);
+          arm.add(slat);
+        }
+        arm.rotation.z = (i / 4) * Math.PI * 2;
+        blades.add(arm);
       }
-      arm.rotation.z = (i / 4) * Math.PI * 2;
-      blades.add(arm);
+      blades.position.set(x, gy + 7.2, z - 2.35);
+      this.scene.add(blades);
+      bakeGroupMeshes(blades, { castShadow: true });
+      this.spinners.push({ group: blades, speed: 0.5, axis: 'z' });
     }
-    blades.position.set(x, gy + 7.2, z - 2.35);
-    this.scene.add(blades);
-    this.spinners.push({ group: blades, speed: 0.5, axis: 'z' });
     this._addCollider(x, z, 2.6, gy + 7, 2.2);
     // підніжжя: пшеничне поле, тюки, стежка-паркан
     const wheatM = toonMat(0xe2c044);
@@ -968,9 +1053,11 @@ export class World {
   // дим з димарів
   _lmChimneySmoke() {
     const N = Math.min(this.map.houses.length, 7) * 4;
+    const capacity=N+(this.engineStack?6:0);
     const geo = new THREE.SphereGeometry(0.3, 6, 5);
     const mat = new THREE.MeshBasicMaterial({ color: 0xdfe5ea, transparent: true, opacity: 0.32 });
-    this.smokeMesh = new THREE.InstancedMesh(geo, mat, N);
+    this.smokeMesh = new THREE.InstancedMesh(geo, mat, capacity);
+    this.smokeMesh.count=N;
     this.smokeMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.smokeMesh.frustumCulled = false;
     this.scene.add(this.smokeMesh);
@@ -1009,153 +1096,6 @@ export class World {
         r: this.rng.range(25, 60), h: this.rng.range(38, 60),
         speed: this.rng.range(0.15, 0.3), ph: this.rng.range(0, 6.28),
       });
-    }
-  }
-
-  // 🐂 Арена-корида (bullring): кругла піщана арена з кам'яною стіною й трибунами.
-  // Усередині б'ється бос-МАТАДОР. На трибуни можна вилізти (видно всю карту!).
-  _lmBullring({ x, z }) {
-    const gy = this.groundH(x, z);
-    const Rin = 18;          // радіус піщаного майданчика
-    const Rwall = 19.4;      // внутрішня кам'яна стіна (барʼєр)
-    const Rstand = 25;       // зовнішнє кільце трибун
-    const sandM = toonMat(0xe0c074);   // золотистий пісок арени
-    const wallM = toonMat(0xdfae6a);   // теракотово-вохриста стіна
-    const stoneM = toonMat(0xcaa878);
-    // піщаний майданчик (кільце-диск, драпується по плато)
-    const sand = new THREE.Mesh(new THREE.CircleGeometry(Rin, 40), sandM);
-    sand.rotation.x = -Math.PI / 2;
-    this._drapeXZGeometry(sand.geometry, x, z, 0.06);
-    sand.position.set(x, 0, z);
-    this.staticGroup.add(sand);
-    // червоно-жовте коло-розмітка в центрі (як справжня корида)
-    const ring1 = new THREE.Mesh(new THREE.RingGeometry(8, 8.6, 32), toonMat(0xd84f4f));
-    ring1.rotation.x = -Math.PI / 2;
-    this._drapeXZGeometry(ring1.geometry, x, z, 0.1);
-    ring1.position.set(x, 0, z);
-    this.staticGroup.add(ring1);
-    // кам'яний барʼєр навколо арени (сегментами, з проходом на півдні для входу)
-    const segs = 40;
-    for (let i = 0; i < segs; i++) {
-      const a = (i / segs) * Math.PI * 2;
-      // прохід для гравця з боку в'їзду (+z)
-      if (a > Math.PI * 0.42 && a < Math.PI * 0.58) continue;
-      const px = x + Math.cos(a) * Rwall;
-      const pz = z + Math.sin(a) * Rwall;
-      const wy = this.groundH(px, pz);
-      const post = new THREE.Mesh(new THREE.BoxGeometry(3.2, 2.2, 0.7), wallM);
-      post.position.set(px, wy + 1.1, pz);
-      post.rotation.y = -a;
-      post.castShadow = true;
-      this.staticGroup.add(post);
-      this._addCollider(px, pz, 1.4, wy + 2.2, 1.2);
-      // червона поручня по верху барʼєра
-      const cap = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.25, 0.85), toonMat(0xc0392b));
-      cap.position.set(px, wy + 2.35, pz);
-      cap.rotation.y = -a;
-      this.staticGroup.add(cap);
-    }
-    // трибуни: 3 яруси кам'яних сходинок-кілець навколо (можна стояти)
-    for (let tier = 0; tier < 3; tier++) {
-      const rr = Rwall + 1.4 + tier * 2.0;
-      const th = 1.4 + tier * 1.3;
-      const benchN = 36;
-      for (let i = 0; i < benchN; i++) {
-        const a = (i / benchN) * Math.PI * 2;
-        if (a > Math.PI * 0.42 && a < Math.PI * 0.58) continue; // прохід-тунель
-        const px = x + Math.cos(a) * rr;
-        const pz = z + Math.sin(a) * rr;
-        const py = this.groundH(px, pz);
-        const bench = new THREE.Mesh(new THREE.BoxGeometry(2.6, th, 2.0), tier % 2 ? stoneM : wallM);
-        bench.position.set(px, py + th / 2, pz);
-        bench.rotation.y = -a;
-        this.staticGroup.add(bench);
-      }
-      // верхній ярус — поверхня, на якій стоять (кільце «підлог»)
-      if (tier === 2) {
-        const fN = 18;
-        for (let i = 0; i < fN; i++) {
-          const a = (i / fN) * Math.PI * 2;
-          if (a > Math.PI * 0.4 && a < Math.PI * 0.6) continue;
-          const px = x + Math.cos(a) * rr;
-          const pz = z + Math.sin(a) * rr;
-          this.floors.push({ x: px, z: pz, ry: -a, w: 2.6, d: 2.0, top: this.groundH(px, pz) + th });
-        }
-      }
-    }
-    // святкові прапорці навколо арени (червоно-жовті — кольори Іспанії)
-    const flagCols = [0xd84f4f, 0xffd23f];
-    for (let i = 0; i < 16; i++) {
-      const a = (i / 16) * Math.PI * 2;
-      const px = x + Math.cos(a) * (Rstand + 1.5);
-      const pz = z + Math.sin(a) * (Rstand + 1.5);
-      const py = this.groundH(px, pz);
-      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 4.0, 6), stoneM);
-      pole.position.set(px, py + 2.0, pz);
-      this.staticGroup.add(pole);
-      const flag = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.6, 0.05), toonMat(flagCols[i % 2]));
-      flag.position.set(px + Math.cos(a) * 0.5, py + 3.7, pz + Math.sin(a) * 0.5);
-      flag.rotation.y = -a;
-      this.staticGroup.add(flag);
-    }
-    // лут на трибунах — нагорода за вилазку
-    this.lootSpots.push({ x: x, z: z + Rwall + 5.0, y: gy + 4.0, type: 'coins' });
-    this.lootSpots.push({ x: x - 4, z: z - Rwall - 5.0, y: gy + 4.0, type: 'grenade' });
-    this._makeSign(x + 10, z + Rstand, t('🐂 АРЕНА КОРИДИ'), -0.5);
-  }
-
-  // ⛲ Площа з фонтаном: восьмикутна кам'яна чаша з водою у центрі села
-  _lmPlazaFountain({ x, z }) {
-    const gy = this.groundH(x, z);
-    const stoneM = toonMat(0xcabfa4);
-    const trimM = toonMat(0xb0a080);
-    // нижня чаша
-    const basinO = new THREE.Mesh(new THREE.CylinderGeometry(2.6, 2.9, 0.9, 8), stoneM);
-    basinO.position.set(x, gy + 0.45, z);
-    basinO.castShadow = true;
-    this.staticGroup.add(basinO);
-    this._addCollider(x, z, 2.9, gy + 1.0, 0.8);
-    // вода в чаші
-    const waterM = new THREE.MeshToonMaterial({
-      color: 0x49b8e8, transparent: true, opacity: 0.8,
-      gradientMap: toonMat(0).gradientMap, polygonOffset: true, polygonOffsetFactor: -3,
-    });
-    const water = new THREE.Mesh(new THREE.CylinderGeometry(2.4, 2.4, 0.2, 8), waterM);
-    water.position.set(x, gy + 0.9, z);
-    this.scene.add(water);
-    // центральна колона
-    const col = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.55, 2.0, 8), trimM);
-    col.position.set(x, gy + 1.9, z);
-    col.castShadow = true;
-    this.staticGroup.add(col);
-    // верхня менша чаша
-    const basinT = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 0.7, 0.4, 8), stoneM);
-    basinT.position.set(x, gy + 2.9, z);
-    this.staticGroup.add(basinT);
-    // струмінь-маківка
-    const jet = new THREE.Mesh(new THREE.SphereGeometry(0.3, 8, 6), waterM);
-    jet.position.set(x, gy + 3.3, z);
-    this.scene.add(jet);
-    this.fountain = { jet, base: gy + 3.3, t: 0 };
-    // декоративні горщики з помаранчевими деревцями навколо площі
-    for (let i = 0; i < 4; i++) {
-      const a = (i / 4) * Math.PI * 2 + 0.78;
-      const px = x + Math.cos(a) * 5.5;
-      const pz = z + Math.sin(a) * 5.5;
-      const py = this.groundH(px, pz);
-      const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.3, 0.6, 8), toonMat(0xc0563b));
-      pot.position.set(px, py + 0.3, pz);
-      const foliage = new THREE.Mesh(new THREE.SphereGeometry(0.7, 10, 8), toonMat(0x57a83e));
-      foliage.position.set(px, py + 1.3, pz);
-      foliage.castShadow = true;
-      this.staticGroup.add(pot, foliage);
-      // помаранчі
-      for (let o = 0; o < 3; o++) {
-        const orange = new THREE.Mesh(new THREE.SphereGeometry(0.1, 6, 5), toonMat(0xff8c1a));
-        orange.position.set(px + this.rng.range(-0.4, 0.4), py + 1.3 + this.rng.range(-0.3, 0.3), pz + this.rng.range(-0.4, 0.4));
-        this.staticGroup.add(orange);
-      }
-      this._addCollider(px, pz, 0.5, py + 0.6, 0);
     }
   }
 
@@ -1318,8 +1258,8 @@ export class World {
 
     // Великий центральний коридор і по чотири кімнати з кожного боку на кожному поверсі.
     const corridorHalf = 7;
-    const roomCuts = [-45, 0, 45];
-    const doorXs = [-69, -22.5, 22.5, 69].map((v) => halfW + Math.max(-halfW + 8, Math.min(halfW - 8, v)));
+    const roomCuts = [-halfW/2, 0, halfW/2];
+    const doorXs = [.25, .75, 1.25, 1.75].map(v=>v*halfW);
     wallWithDoors(bx - halfW, bz - corridorHalf, bx + halfW, bz - corridorHalf, doorXs);
     wallWithDoors(bx - halfW, bz + corridorHalf, bx + halfW, bz + corridorHalf, doorXs);
     for (const cut of roomCuts) {
@@ -1331,7 +1271,9 @@ export class World {
     // Два справжні прохідні поверхи; другий складений навколо отвору над сходами.
     const steps = 16, stairStartX = entranceX + 18, stairZ = bz;
     const holeMinX = stairStartX - 1.2;
-    const holeMaxX = stairStartX + (steps - 1) * 1.4 + 1.2;
+    // Остання сходинка завглибшки 1,5 м заходить під край перекриття.
+    // Навіть за малого кроку ноги не мають провалитися між площинами.
+    const holeMaxX = stairStartX + (steps - 1) * 1.4 + .69;
     const holeHalfZ = 3.6;
     addBox(BW, 0.35, BD, bx, gy + 0.18, bz, floorMat);
     const upperSlabs = [
@@ -1367,19 +1309,12 @@ export class World {
       group.add(column);
     }
     addBox(5.5, 0.55, 14, entranceX - 1.7, gy + 8.1, bz, trim);
-    addBox(2.8, 0.35, 10, entranceX - 2.8, gy + 5.15, bz, stone);
+    if(!this.art)addBox(2.8, 0.35, 10, entranceX - 2.8, gy + 5.15, bz, stone);
     const crest = new THREE.Mesh(new THREE.OctahedronGeometry(1.25, 0), toonMat(0xe2b849, 0xa86b20, 0.35));
     crest.position.set(entranceX - 2.05, gy + 9.15, bz);
     group.add(crest);
 
     // Вікна, освітлення та прості меблі роблять усі 16 кімнат упізнаваними.
-    const glass = toonMat(0x78bce8, 0x3d80b8, 0.35);
-    for (const sy of [2.5, 7.5]) for (const k of [-0.36, -0.12, 0.12, 0.36]) {
-      addBox(5, 2.1, 0.12, bx + BW * k, gy + sy, bz - halfD - 0.25, glass);
-      addBox(5, 2.1, 0.12, bx + BW * k, gy + sy, bz + halfD + 0.25, glass);
-      addBox(0.12, 2.1, 5, bx - halfW - 0.25, gy + sy, bz + BD * k, glass);
-      addBox(0.12, 2.1, 5, bx + halfW + 0.25, gy + sy, bz + BD * k, glass);
-    }
     const light = new THREE.MeshStandardMaterial({ color: 0xffe6a0, emissive: 0xffc34d, emissiveIntensity: 0.8 });
     const furniture = [toonMat(0x74452c), toonMat(0x405b72), toonMat(0x6f315d), toonMat(0x426a43)];
     const roomBounds = [-halfW + 4, ...roomCuts, halfW - 4];
@@ -1397,134 +1332,21 @@ export class World {
         }
       }
     }
-    const hostage = { x: bx + halfW * 0.72, z: bz + halfD * 0.55, y: gy + 5.15 };
-    for (let i = -2; i <= 2; i++) addBox(0.18, 3.2, 0.18, hostage.x + i * 0.8, hostage.y + 1.6, hostage.z, trim);
+    const hostage = { x: bx + halfW * .75, z: bz + halfD * .689, y: gy + 5.15 };
+    if(!this.art)for (let i = -2; i <= 2; i++) addBox(0.18, 3.2, 0.18, hostage.x + i * 0.8, hostage.y + 1.6, hostage.z, trim);
 
     this.staticGroup.add(group);
     this.zombieManor = {
       x, z, w, d, estateMeters: { w: 350, d: 350 },
       building: { x: bx, z: bz, w: BW, d: BD, meters: { w: 350, d: 350 }, floors: 2, rooms: 16, corridors: 2 },
-      entrance: { x: entranceX, z: bz },
+      entrance: { x: entranceX, z: bz }, base:gy, corridorHalf,
+      doors:doorXs.map(dx=>entranceX+dx),cuts:roomCuts.map(dx=>bx+dx),
       stairs: { startX: stairStartX, z: stairZ, steps, stepD: 1.4, axis: 'x' },
       ceilingOpening: { x1: holeMinX, x2: holeMaxX, z1: bz - holeHalfZ, z2: bz + holeHalfZ },
       hostage,
     };
+    if(this.art)palace(this,this.zombieManor);
     this._makeSign(entranceX + 7, bz - 9, t('ЗОМБІ-МАЄТОК 350×350 м'), Math.PI / 2);
-  }
-
-  // 🏛 КОЛІЗЕЙ: велика овальна арена з двома ярусами арок навколо. Усередині —
-  // ЧИСТИЙ піщаний інтер'єр (бос ЦЕЗАР спавниться на голій землі, НЕ в геометрії).
-  // На верхні яруси можна вилізти батутом — звідти видно всю карту і чекає лут.
-  _lmColosseum({ x, z }) {
-    const gy = this.groundH(x, z);
-    const Rin = 17;          // радіус піщаної арени (чистий core під ярусами)
-    const Rwall = 18.6;      // внутрішня кам'яна стінка-подіум
-    const stoneM = toonMat(0xe2cba0);   // травертин (теплий римський камінь)
-    const stoneM2 = toonMat(0xd4b886);
-    const sandM = toonMat(0xdcc488);    // золотистий пісок арени
-    // піщаний майданчик (овал — масштабуємо коло по X)
-    const sand = new THREE.Mesh(new THREE.CircleGeometry(Rin, 44), sandM);
-    sand.rotation.x = -Math.PI / 2;
-    sand.scale.x = 1.18; // овальна форма Колізею
-    this._drapeXZGeometry(sand.geometry, x, z, 0.06);
-    sand.position.set(x, 0, z);
-    this.staticGroup.add(sand);
-    // розмітка-овал у центрі (де бились гладіатори)
-    const ring1 = new THREE.Mesh(new THREE.RingGeometry(7, 7.6, 36), toonMat(0xc0563b));
-    ring1.rotation.x = -Math.PI / 2;
-    ring1.scale.x = 1.18;
-    this._drapeXZGeometry(ring1.geometry, x, z, 0.1);
-    ring1.position.set(x, 0, z);
-    this.staticGroup.add(ring1);
-    // подіум-стінка навколо арени (сегментами; прохід на півдні для входу)
-    const segs = 44;
-    for (let i = 0; i < segs; i++) {
-      const a = (i / segs) * Math.PI * 2;
-      if (a > Math.PI * 0.42 && a < Math.PI * 0.58) continue; // прохід для гравця (+z)
-      // овальна позиція подіуму (по X розтягнуто на 1.18 — форма Колізею)
-      const ox = x + Math.cos(a) * Rwall * 1.18;
-      const oz = z + Math.sin(a) * Rwall;
-      const wy = this.groundH(ox, oz);
-      const post = new THREE.Mesh(new THREE.BoxGeometry(2.8, 2.0, 0.7), stoneM);
-      post.position.set(ox, wy + 1.0, oz);
-      post.rotation.y = -a;
-      post.castShadow = true;
-      this.staticGroup.add(post);
-      this._addCollider(ox, oz, 1.3, wy + 2.0, 1.1);
-    }
-    // 🏛 ДВА ЯРУСИ АРОК навколо — головна впізнавана риса Колізею
-    for (let tier = 0; tier < 2; tier++) {
-      const rr = Rwall + 2.6 + tier * 4.2;     // зовнішнє кільце ярусу
-      const ty = 3.6 + tier * 4.0;             // висота низу ярусу
-      const tierH = 4.0;                       // висота ярусу
-      const archN = 26;
-      for (let i = 0; i < archN; i++) {
-        const a = (i / archN) * Math.PI * 2;
-        if (a > Math.PI * 0.44 && a < Math.PI * 0.56) continue; // вхідний тунель
-        const px = x + Math.cos(a) * rr * 1.18;
-        const pz = z + Math.sin(a) * rr;
-        const py = this.groundH(px, pz);
-        const mat = tier % 2 ? stoneM2 : stoneM;
-        // пілон (стовп між арками)
-        const pier = new THREE.Mesh(new THREE.BoxGeometry(1.1, tierH, 1.1), mat);
-        pier.position.set(px, py + ty + tierH / 2, pz);
-        pier.rotation.y = -a;
-        pier.castShadow = true;
-        this.staticGroup.add(pier);
-        // напівкругла арка зверху (тор-півколо)
-        const arch = new THREE.Mesh(new THREE.TorusGeometry(1.15, 0.28, 6, 12, Math.PI), mat);
-        arch.position.set(px, py + ty + tierH - 0.2, pz);
-        arch.rotation.y = -a + Math.PI / 2;
-        this.staticGroup.add(arch);
-        if (tier === 0) this._addCollider(px, pz, 0.9, py + ty + tierH, 0.7);
-      }
-      // карниз-кільце над ярусом (де можна стояти на верхньому ярусі)
-      const ledgeN = 22;
-      for (let i = 0; i < ledgeN; i++) {
-        const a = (i / ledgeN) * Math.PI * 2;
-        const px = x + Math.cos(a) * rr * 1.18;
-        const pz = z + Math.sin(a) * rr;
-        const py = this.groundH(px, pz);
-        const ledge = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.5, 1.4), stoneM2);
-        ledge.position.set(px, py + ty + tierH + 0.25, pz);
-        ledge.rotation.y = -a;
-        this.staticGroup.add(ledge);
-        if (tier === 1 && !(a > Math.PI * 0.42 && a < Math.PI * 0.58)) {
-          this.floors.push({ x: px, z: pz, ry: -a, w: 2.0, d: 1.4, top: py + ty + tierH + 0.5 });
-        }
-      }
-    }
-    // часткова руїна-пролом: один кусок верхнього ярусу «обвалено» (нижчі пілони)
-    // — додаємо впізнаваний силует напівзруйнованого Колізею з боку (+x)
-    for (let k = 0; k < 3; k++) {
-      const a = -0.25 + k * 0.22;
-      const px = x + Math.cos(a) * (Rwall + 6.8) * 1.18;
-      const pz = z + Math.sin(a) * (Rwall + 6.8);
-      const py = this.groundH(px, pz);
-      const stub = new THREE.Mesh(new THREE.BoxGeometry(1.1, 3.0 - k * 0.6, 1.1), stoneM);
-      stub.position.set(px, py + (3.0 - k * 0.6) / 2, pz);
-      stub.castShadow = true;
-      this.staticGroup.add(stub);
-    }
-    // лаврові прапори навколо (золото-багрянець Риму)
-    const flagCols = [0xffd23f, 0x8c2f3e];
-    for (let i = 0; i < 14; i++) {
-      const a = (i / 14) * Math.PI * 2;
-      const px = x + Math.cos(a) * (Rwall + 11.5) * 1.18;
-      const pz = z + Math.sin(a) * (Rwall + 11.5);
-      const py = this.groundH(px, pz);
-      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 4.0, 6), stoneM2);
-      pole.position.set(px, py + 2.0, pz);
-      this.staticGroup.add(pole);
-      const flag = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.6, 0.05), toonMat(flagCols[i % 2]));
-      flag.position.set(px + Math.cos(a) * 0.5, py + 3.7, pz + Math.sin(a) * 0.5);
-      flag.rotation.y = -a;
-      this.staticGroup.add(flag);
-    }
-    // 💎 лут на верхньому ярусі — нагорода за вилазку
-    this.lootSpots.push({ x: x, z: z + (Rwall + 6.8) * 1.0, y: gy + 11.0, type: 'coins' });
-    this.lootSpots.push({ x: x - 6, z: z - (Rwall + 6.8), y: gy + 11.0, type: 'grenade' });
-    this._makeSign(x + 12, z + 30, t('🏛 КОЛІЗЕЙ'), -0.5);
   }
 
   // 🏯 ПІЗАНСЬКА (похила) ВЕЖА: круглий білий циліндр з ярусами колонад, нахилений!
@@ -1579,7 +1401,9 @@ export class World {
 
   // 🏛 РИМСЬКІ РУЇНИ: ряд античних колон (деякі зламані) + тріумфальна арка.
   // На верх арки веде батут — нагорода нагорі.
-  _lmRomanRuins({ x, z }) {
+  _lmRomanRuins(point) {
+    if(this.art)return romanRuins(this,point);
+    const {x,z}=point;
     const stoneM = toonMat(0xe2d6b8);     // вивітрений травертин
     const stoneM2 = toonMat(0xd0c2a0);
     // ряд із 5 колон (висота різна — частина «зламана»)
@@ -1646,12 +1470,14 @@ export class World {
       this.staticGroup.add(letter);
     }
     // 💎 лут на аттику арки
-    this.lootSpots.push({ x: ax, z: az, y: ay + archH + 2.2, type: 'coins' });
+    this.observation={gallery:{x:ax,z:az,y:ay+archH+2.1}};
+    this.lootSpots.push({...this.observation.gallery,type:'coins'});
     this._makeSign(x - 9, z + 1, t('🏛 РИМСЬКІ РУЇНИ'), 0.5);
   }
 
   // 🛍 Великий базар: критий ринок з арками, килимами і лампами (лут усередині!)
   _lmGrandBazaar({ x, z }) {
+    if(this.art)return bazaarMarket(this,{x,z});
     const gy = this.groundH(x, z);
     const W = 26, D = 13, H = 5.2;
     const wallM = toonMat(0xe2cba0);
@@ -1717,6 +1543,7 @@ export class World {
 
   // 🗼 вежа Галата: кругла вежа з оглядовим майданчиком (батутом нагору!)
   _lmGalataTower({ x, z }) {
+    if(this.art)return; // конструкція разом із маяком у галереї вежі
     const gy = this.groundH(x, z);
     const H = 12.5;
     const bodyM = toonMat(0xd9c8a8);
@@ -1752,17 +1579,18 @@ export class World {
     this.staticGroup.add(rail);
     // конічний дах-шпиль над майданчиком
     const cone = new THREE.Mesh(new THREE.ConeGeometry(3.4, 3.6, 14), toonMat(0x6e8a9a));
-    cone.position.set(x, gy + H + 3.6, z);
+    cone.position.set(x, gy + H + 4.93, z);
     cone.castShadow = true;
     this.staticGroup.add(cone);
     // центральна опора шпиля, щоб дах «тримався»
-    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 2.0, 8), railM);
-    pole.position.set(x, gy + H + 1.4, z);
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 3.03, 8), railM);
+    pole.position.set(x, gy + H + 1.935, z);
     this.staticGroup.add(pole);
   }
 
   // 🍵 чайний садок: столики, чайники і смаколики
   _lmTeaGarden({ x, z }) {
+    if(this.art)return teaCourt(this,{x,z});
     const gy = this.groundH(x, z);
     const woodM = toonMat(0x8a5a32);
     const glassM = toonMat(0xd84f4f);
@@ -1835,105 +1663,13 @@ export class World {
   }
 
   // 🔺 піраміди: Велика (вилазь уступами до скарбу!) і дві малі
-  _lmPyramids({ x, z }) {
-    const gy = this.groundH(x, z);
-    const stoneA = toonMat(0xddc18c);
-    const stoneB = toonMat(0xd0b27a);
-    // Велика піраміда: 13 уступів по 1.25м — на кожен можна вистрибнути
-    const LAYERS = 13;
-    const STEP = 1.25;
-    const BASE = 34;
-    for (let i = 0; i < LAYERS; i++) {
-      const size = BASE * (1 - i / LAYERS);
-      const layer = new THREE.Mesh(new THREE.BoxGeometry(size, STEP, size), i % 2 ? stoneA : stoneB);
-      layer.position.set(x, gy + STEP / 2 + i * STEP, z);
-      layer.castShadow = i % 3 === 0; // не всі шари — тіні дорогі
-      layer.receiveShadow = true;
-      this.staticGroup.add(layer);
-      this.floors.push({ x, z, ry: 0, w: size, d: size, top: gy + (i + 1) * STEP });
-    }
-    // золота верхівка
-    const cap = new THREE.Mesh(new THREE.ConeGeometry(1.6, 1.6, 4), toonMat(0xffd23f, 0xcc8800, 0.35));
-    cap.position.set(x, gy + LAYERS * STEP + 0.8, z);
-    cap.rotation.y = Math.PI / 4;
-    this.staticGroup.add(cap);
-    const half = BASE / 2;
-    // низький фундамент не дає зайти крізь боки, але вимикається після посадки на перший уступ.
-    const firstStepBlockTop = gy + STEP * 0.52;
-    this._addCollider(x, z, half - 0.35, firstStepBlockTop, 0);
-    // колайдери лише по периметру основи (всередину не зайдеш, зомбі не лізуть)
-    for (let t = -half + 1.5; t <= half - 1.5; t += 3) {
-      this._addCollider(x + t, z - half, 1.6, firstStepBlockTop, 0);
-      this._addCollider(x + t, z + half, 1.6, firstStepBlockTop, 0);
-      this._addCollider(x - half, z + t, 1.6, firstStepBlockTop, 0);
-      this._addCollider(x + half, z + t, 1.6, firstStepBlockTop, 0);
-    }
-    // скарб на вершині
-    this.lootSpots.push({ x, z, y: gy + LAYERS * STEP + 0.05, type: 'coins' });
-    // дві малі піраміди поряд (суцільні, без сходження)
-    for (const [ox, oz, sc] of [[-24, 14, 0.45], [20, 20, 0.34]]) {
-      const mh = 16 * sc;
-      const mini = new THREE.Mesh(new THREE.ConeGeometry(13 * sc, mh, 4), stoneB);
-      const mx = x + ox, mz = z + oz;
-      const my = this.groundH(mx, mz);
-      mini.position.set(mx, my + mh / 2, mz);
-      mini.rotation.y = Math.PI / 4;
-      mini.castShadow = true;
-      this.staticGroup.add(mini);
-      this._addCollider(mx, mz, 10 * sc, my + mh, 4 * sc);
-    }
+  _lmPyramids(site) {
+    pyramidEntrance(this,site);
   }
 
   // 🦁 сфінкс: лежачий лев з обличчям фараона
-  _lmSphinx({ x, z }) {
-    const gy = this.groundH(x, z);
-    const sandM = toonMat(0xd9b87e);
-    const g = new THREE.Group();
-    // тіло
-    const body = new THREE.Mesh(new THREE.BoxGeometry(9, 2.6, 3.6), sandM);
-    body.position.set(0, 1.5, 0);
-    // передні лапи
-    for (const side of [-1, 1]) {
-      const paw = new THREE.Mesh(new THREE.BoxGeometry(3.4, 1.1, 1.1), sandM);
-      paw.position.set(-5.4, 0.65, side * 1.15);
-      g.add(paw);
-    }
-    // груди і голова
-    const chest = new THREE.Mesh(new THREE.BoxGeometry(2.6, 3.4, 3.0), sandM);
-    chest.position.set(-3.6, 2.4, 0);
-    const head = new THREE.Mesh(new THREE.BoxGeometry(1.9, 2.0, 1.7), sandM);
-    head.position.set(-3.6, 4.9, 0);
-    // немес — смугаста хустка фараона
-    const nemesM = toonMat(0x4a8ad4);
-    for (const side of [-1, 1]) {
-      const flap = new THREE.Mesh(new THREE.BoxGeometry(1.2, 1.8, 0.5), nemesM);
-      flap.position.set(-3.6, 4.6, side * 1.05);
-      flap.rotation.x = side * 0.12;
-      g.add(flap);
-    }
-    const crownBand = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.5, 1.9), toonMat(0xffd23f, 0xcc8800, 0.25));
-    crownBand.position.set(-3.6, 5.9, 0);
-    // обличчя: очі
-    const eyeM = toonMat(0x37404f);
-    for (const side of [-1, 1]) {
-      const eye = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.25, 0.35), eyeM);
-      eye.position.set(-4.58, 5.1, side * 0.4);
-      g.add(eye);
-    }
-    // задні стегна і хвіст
-    const hips = new THREE.Mesh(new THREE.BoxGeometry(2.4, 3.0, 3.4), sandM);
-    hips.position.set(3.6, 1.8, 0);
-    const tail = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.3, 3.6, 7), sandM);
-    tail.rotation.z = 1.25;
-    tail.position.set(4.6, 1.2, 1.6);
-    g.add(body, chest, head, crownBand, hips, tail);
-    g.position.set(x, gy, z);
-    g.rotation.y = -0.35;
-    this.staticGroup.add(g);
-    this._addCollider(x - 3, z, 2.6, gy + 4.5, 1.6);
-    this._addCollider(x + 2, z, 2.6, gy + 3, 1.6);
-    // спина сфінкса — секретна полиця
-    this.floors.push({ x: x + 0.5, z, ry: -0.35, w: 8, d: 3.4, top: gy + 2.8 });
+  _lmSphinx(site) {
+    sphinx(this,site);
   }
 
   // 🌴 оаза: вода, пальми навколо, тінь і прохолода
@@ -1976,6 +1712,17 @@ export class World {
   // 🌴 одна пальма: вигнутий стовбур + віяло листя (і колайдер)
   _buildPalm(x, z, scale = 1) {
     const gy = this.groundH(x, z);
+    if(this.art){
+      // Сім вибірок, як у версії з окремими плодами. Зміна дерева
+      // не має зсунути наступні перешкоди або стан генератора карти.
+      const rng=this.rng;
+      const lean=rng.range(-.061,.071),yaw=rng.range(0,Math.PI*2);
+      const width=rng.range(.88,1.023),height=rng.range(.86,1.087),depth=rng.range(.93,1.087);
+      const color=new THREE.Color(rng.range(.81,1.105),rng.range(.879,1.089),.883);
+      (this.palmSites??=[]).push({x,z,y:gy,scale,lean,yaw,width,height,depth,color});
+      this._addCollider(x,z,.45*scale,gy+4.473*height*scale,.24);
+      return;
+    }
     const trunkM = toonMat(0x9a7448);
     const lean = this.rng.range(-0.18, 0.18);
     const segs = 4;
@@ -2030,11 +1777,7 @@ export class World {
     const terr = this._terrainMod ? this._terrainMod(x, z) : 0;
     let h = low + hi + hill + terr;
     // дороги — прибираємо дрібні горби (але драпіруються по великому рельєфу terr)
-    let roadD = Infinity;
-    for (const s of this.roadSegs) {
-      const d = distToSeg(x, z, s[0], s[1], s[2], s[3]);
-      if (d < roadD) roadD = d;
-    }
+    const roadD = this._nearRoad(x,z);
     const rw = smoothstep(6.0, 2.4, roadD);
     if (rw > 0) h = lerp(h, low * 0.9 + hill + terr, rw);
     // майданчики місій та додаткові рівні зони — пласкі (на рівні великого рельєфу)
@@ -2046,9 +1789,40 @@ export class World {
     }
     for (let i = 0; i < this._flatList.length; i++) {
       const site = this._flatList[i];
+      if (Math.abs(x-site.x)>=site.r+12 || Math.abs(z-site.z)>=site.r+12) continue;
       const d = Math.hypot(x - site.x, z - site.z);
       const w = smoothstep(site.r + 12, site.r * 0.5, d);
       if (w > 0) h = lerp(h, this._flatH[i], w);
+    }
+    // Прямокутний фундамент під обома крилами. Радіальна зона сама
+    // не покривала кутові кімнати, особливо на пагорбі зі сходу.
+    if(this._palace){
+      const hall=this._palace;
+      const edge=Math.max(Math.abs(x-hall.x)-hall.w*.5,Math.abs(z-hall.z)-hall.d*.5);
+      if(edge<18)h=lerp(h,hall.y,smoothstep(18,6,edge));
+    }
+    if(this.court){
+      const f=this.court;
+      const limit=f.r+10;
+      if(Math.abs(x-f.x)<limit&&Math.abs(z-f.z)<limit){
+        h=lerp(h,f.y,smoothstep(limit,f.r*.831+3.841,Math.hypot(x-f.x,z-f.z)));
+      }
+    }
+    if(this.forum){
+      const f=this.forum;
+      const edge=Math.hypot((x-f.x)/f.aspect,z-f.z)-f.outer;
+      if(edge<12)h=lerp(h,f.y,smoothstep(12,4,edge));
+    }
+    if(this._railBed){
+      const t=this._railBed;
+      const edge=Math.max(Math.abs(x-t.x)-30,Math.abs(z-t.z-7)-5);
+      if(edge<11)h=lerp(h,t.y,smoothstep(11,3,edge));
+    }
+    if(this.pyramids)h=terrace(this.pyramids,x,z,h);
+    const plots=this._homeSites?.get(GKEY(Math.floor(x/16),Math.floor(z/16)));
+    if(plots)for(const plot of plots){
+      const d2=(x-plot.x)**2+(z-plot.z)**2;
+      if(d2<this._homeOuter)h=lerp(h,plot.y,smoothstep(this._homeOuter,this._homeInner,d2));
     }
     // 🌊 русла рік: дно — абсолютна позначка, береги плавно зливаються з рельєфом
     for (const rv of this.rivers) {
@@ -2060,6 +1834,22 @@ export class World {
       const w = smoothstep(rv.width * RIVER_BANK, rv.width * RIVER_HALF, d);
       if (w > 0) h = lerp(h, rv.level - rv.depth, w);
     }
+    if (this.bridges.length) h = bankHeight(this.bridges,x,z,h);
+    if (this.landings) {
+      for (const port of this.landings) {
+        const dz = Math.abs(z - port.site.z);
+        if (dz > 9 || x < port.site.x - 4 || x > port.landingX + 12) continue;
+        // На вигині берега край води не збігається з віссю причалу.
+        // Заглиблюємо схил під усім настилом з запасом на трикутники терену.
+        const cross = smoothstep(9, 6, dz);
+        const under = cross * smoothstep(port.site.x - 4, port.site.x - 1, x)
+          * smoothstep(port.landingX + 6, port.landingX + 3, x);
+        h = lerp(h, Math.min(h, port.top - 0.21), under);
+        const pad = cross * smoothstep(port.bankX, port.landingX, x)
+          * smoothstep(port.landingX + 12, port.landingX + 1, x);
+        h = lerp(h, port.top - 0.08, pad);
+      }
+    }
     return h;
   }
 
@@ -2070,9 +1860,22 @@ export class World {
     return floor ?? this.groundH(x, z);
   }
 
-  roadDist(x, z) {
-    let d = Infinity;
-    for (const s of this.roadSegs) {
+  bridgeAt(x, z, pad = 0) {
+    return bridgeAt(this.bridges,x,z,pad)||bridgeAt(this.jetties,x,z,pad);
+  }
+
+  walkH(x, z) {
+    return this.bridgeAt(x,z)?.top ?? this.groundH(x,z);
+  }
+
+  _nearRoad(x,z) {
+    const rows = this.roadCells.get(GKEY(Math.floor(x/16), Math.floor(z/16)));
+    return rows ? this.roadDist(x,z,rows,ROAD_RADIUS) : ROAD_RADIUS;
+  }
+
+  roadDist(x, z, segments=this.roadSegs, limit=Infinity) {
+    let d = limit;
+    for (const s of segments) {
       const v = distToSeg(x, z, s[0], s[1], s[2], s[3]);
       if (v < d) d = v;
     }
@@ -2085,16 +1888,23 @@ export class World {
   // це висота сходинки, на яку сходять ноги гравця. Снаряди мусять передавати свій,
   // значно менший допуск — інакше поміст над ними ловить їх у польоті (див. effects.js).
   floorAt(x, z, y = 1.5, tol = 1.0) {
-    let best = -Infinity;
+    let best = this.forum?standTop(this.forum,x,z):-Infinity;
+    if(best>y+tol)best=-Infinity;
     for (const f of this.floors) {
       const dx = x - f.x, dz = z - f.z;
+      const radius = (f.w + f.d) * .5;
+      if (Math.abs(dx) >= radius || Math.abs(dz) >= radius) continue;
+      if(f.disk&&dx*dx+dz*dz>=f.disk*f.disk)continue;
       const c = Math.cos(f.ry), s = Math.sin(f.ry);
       const lx = c * dx - s * dz;
       const lz = s * dx + c * dz;
-      if (Math.abs(lx) < f.w / 2 && Math.abs(lz) < f.d / 2) {
-        const top = f.slope
-          ? f.top + f.slope * (1 - Math.abs(lz) / (f.d / 2))
-          : f.top;
+      if (Math.abs(lx) <= f.w / 2 + 1e-6 && Math.abs(lz) <= f.d / 2 + 1e-6) {
+        let top=f.dy!=null?rampLevel(f,x,z):f.top;
+        if(f.slope){
+          const depth=Math.abs(lz)/(f.d*.5);
+          top+=f.slope*(f.cap==null ? 1-depth :
+            Math.min(1,(1-Math.max(depth,Math.abs(lx)/(f.w*.5)))/(1-f.cap)));
+        }
         if (top <= y + tol && top > best) best = top;
       }
     }
@@ -2138,10 +1948,23 @@ export class World {
     this._nightSun = new THREE.Color(0x9db8e8);
   }
 
+  // Одне віконне скло на локацію. Уночі воно світиться без додаткових джерел світла.
+  bakeWindows(group) {
+    const panes = bakeGroupMeshes(group, { castShadow: false, receiveShadow: false });
+    const glass = panes.material.clone();
+    glass.userData = {};
+    glass.emissive.setHex(0xffaf49);
+    glass.emissiveIntensity = this.nightK * 0.84;
+    this.windowGlass = panes.material = glass;
+    return group;
+  }
+
   // 🌙 ніч: k = 0 (день) … 1 (глибока ніч). Викликається щокадру з main.
   setNight(k) {
     if (Math.abs(k - this.nightK) < 0.002) return;
     this.nightK = k;
+    this.art?.night(k);
+    this.scenery?.night(k);
     const b = this.biome;
     // сонце стає місячним світлом
     this.sun.intensity = b.sunIntensity * (1 - k * 0.82);
@@ -2165,6 +1988,7 @@ export class World {
     if (this.stars) this.stars.material.opacity = k * 0.9;
     // ліхтарі розгораються
     if (this.lampHeadM) this.lampHeadM.emissiveIntensity = b.lampGlow + k * 2.2;
+    if (this.windowGlass) this.windowGlass.emissiveIntensity = k * 0.84;
     // ☁️ хмари темнішають і тануть у ночі
     if (this.cloudM) {
       this.cloudM.color.copy(this._cloudDay).lerp(this._cloudNight, k);
@@ -2177,6 +2001,7 @@ export class World {
   // сонце-тінь слідує за гравцем (з кроком, щоб тіні не мерехтіли)
   followSun(px, pz) {
     if (this._sunX !== undefined && Math.hypot(px - this._sunX, pz - this._sunZ) < 3) return;
+    this.foliage.move(px, pz);
     this._sunX = px;
     this._sunZ = pz;
     const texel = 150 / 2048;
@@ -2211,9 +2036,24 @@ export class World {
         void main(){
           float t = normalize(vPos).y;
           vec3 c = t > 0.0 ? mix(horizon, top, pow(min(t*1.6,1.0), 0.7)) : mix(horizon, bottom, min(-t*3.0,1.0));
+          ${this.summerFields ? `
+          // Два плани далеких пагорбів у серпанку. Колір залежить від часу доби.
+          if (t > -0.05 && t < 0.20) {
+            vec2 dir = normalize(vPos.xz);
+            float a = dot(dir, vec2(15.7, 9.2));
+            float b = dot(dir, vec2(-5.3, 21.));
+            float crest = .102 + .029 * sin(a) + .018 * sin(b) + .005 * sin(4.5*a);
+            float ridge = .065 + .016 * sin(1.7*a) + .017 * cos(1.3*b);
+            vec3 farHill = mix(horizon, top, .68) * vec3(.79, .84, .93);
+            vec3 nearHill = mix(horizon, top, .77) * vec3(.47, .77, .70);
+            c = mix(c, farHill, .67 * (1. - smoothstep(crest-.003, crest, t)));
+            c = mix(c, nearHill, .74 * (1. - smoothstep(ridge-.002, ridge, t)));
+          }` : ''}
           gl_FragColor = vec4(c, 1.0);
+          ${this.summerFields ? '#include <colorspace_fragment>' : ''}
         }`,
     });
+    if (this.art && !this.summerFields) paintSky(mat, this.art);
     const sky = new THREE.Mesh(geo, mat);
     skyGroup.add(sky);
     this.sky = sky;
@@ -2291,6 +2131,11 @@ export class World {
     const cGrass1 = new THREE.Color(this.biome.grass1);
     const cGrass2 = new THREE.Color(this.biome.grass2);
     const cGrass3 = new THREE.Color(this.biome.grass3);
+    if (this.summerFields) {
+      cGrass1.setHex(0x72bc50);
+      cGrass2.setHex(0x4ba555);
+      cGrass3.setHex(0x9acf52);
+    }
     const cDirt = new THREE.Color(this.biome.dirt);
     const cPlaza = new THREE.Color(this.biome.plaza);
     const cArena = new THREE.Color(this.biome.arenaGround);
@@ -2331,7 +2176,8 @@ export class World {
         const bedR = rv.width * RIVER_BANK + 2;
         if (d < bedR) tmp.lerp(cBed, smoothstep(bedR, rv.width * RIVER_HALF, d) * 0.85);
       }
-      const roadD = this.roadDist(x, z);
+      const roadD = this._nearRoad(x, z);
+      if (this.summerFields) tmp.lerp(cGrass3, smoothstep(9, 3, roadD) * 0.28);
       if (roadD < 3.4) tmp.lerp(cDirt, smoothstep(3.4, 2.0, roadD));
       const dV = Math.hypot(x - this.layout.village.x - 4, z - this.layout.village.z - 6);
       if (dV < 16) tmp.lerp(cPlaza, smoothstep(16, 8, dV) * 0.8);
@@ -2342,42 +2188,55 @@ export class World {
     geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     geo.computeVertexNormals();
     const mat = new THREE.MeshToonMaterial({ vertexColors: true, dithering: true });
+    if (this.summerFields || this.art) {
+      mat.map = this.art && !this.summerFields ? countryTexture(this.art, false) : summerTexture(false);
+      mat.map.repeat.setScalar(SIZE / 10);
+    }
     const mesh = new THREE.Mesh(geo, mat);
     mesh.receiveShadow = true;
     this.scene.add(mesh);
+    this.terrainGeometry = geo;
+    this.terrainMaterial = mat;
     this._buildWater();
+  }
+
+  // Дощата пристань і посадкові ліхтарі з обох боків рейсу. Дошки й палі
+  // запікаються зі статичним оточенням, для ніг гравця досить однієї площини.
+  _buildPiers() {
+    for (const { site, landingX, top } of this.ports) {
+      const start = site.x + 2.65, end = landingX + 0.6;
+      const length = end - start, count = Math.ceil(length / 0.55);
+      const deck={ x: (start + end) / 2, z: site.z, ry: 0, c:1,s:0,w: length, d: 5.2, top };
+      this.floors.push(deck);
+      this.jetties.push(deck);
+      if(this.art)ferryTerminal(this,deck,site===this.ports[1].site);
+      for (let i = 0; i < count; i++) {
+        const plank = new THREE.Mesh(new THREE.BoxGeometry(length / count - 0.02, 0.18, 5.2),
+          toonMat(i % 3 ? 0xb77b50 : 0xd0985e));
+        plank.position.set(start + length * (i + 0.5) / count, top - 0.09, site.z);
+        this.staticGroup.add(plank);
+      }
+      for (const sx of [start + 0.28, end - 0.32]) {
+        for (const side of [-1, 1]) {
+          const post = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.22, 3.6, 8), toonMat(0x56372e));
+          post.position.set(sx, top - 1.06, site.z + side * 2.55);
+          const band = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 0.18, 8), toonMat(0xf6d095));
+          band.position.set(sx, top + 0.35, post.position.z);
+          this.staticGroup.add(post, band);
+        }
+      }
+    }
   }
 
   // ---------- 🌊 водні стрічки рік ----------
   _buildWater() {
     if (!this.rivers.length) return;
     for (const rv of this.rivers) {
-      const positions = [];
-      const half = rv.width * RIVER_HALF;
-      const pushWaterVertex = (x, z) => positions.push(x, rv.level, z);
-      for (let s = 0; s < rv.pts.length - 1; s++) {
-        const [ax, az] = rv.pts[s];
-        const [bx, bz] = rv.pts[s + 1];
-        const len = Math.hypot(bx - ax, bz - az);
-        const nx = -(bz - az) / len, nz = (bx - ax) / len;
-        const steps = Math.max(2, Math.ceil(len / 6));
-        for (let i = 0; i < steps; i++) {
-          const t0 = i / steps, t1 = (i + 1) / steps;
-          const x0 = lerp(ax, bx, t0), z0 = lerp(az, bz, t0);
-          const x1 = lerp(ax, bx, t1), z1 = lerp(az, bz, t1);
-          pushWaterVertex(x0 - nx * half, z0 - nz * half);
-          pushWaterVertex(x0 + nx * half, z0 + nz * half);
-          pushWaterVertex(x1 - nx * half, z1 - nz * half);
-          pushWaterVertex(x0 + nx * half, z0 + nz * half);
-          pushWaterVertex(x1 + nx * half, z1 + nz * half);
-          pushWaterVertex(x1 - nx * half, z1 - nz * half);
-        }
-      }
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(positions), 3));
-      geo.computeVertexNormals();
+      const geo = riverStrip(rv,rv.width * RIVER_HALF);
+      this.waterMap ??= ripples();
       const mat = new THREE.MeshToonMaterial({
         color: this.biome.water || 0x4dc3e8, transparent: true, opacity: 0.78,
+        map: this.waterMap, vertexColors: true,
         side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -4,
         dithering: true,
       });
@@ -2387,24 +2246,82 @@ export class World {
     }
   }
 
+  // Пучки трави вздовж сільських доріг. Потрапляють у наявний статичний меш,
+  // без колайдерів чи окремого оновлення під час гри.
+  _buildRoadGrass() {
+    const rng = new RNG(7923);
+    const tufts = [[], [], []];
+    for (const [ax, az, bx, bz] of this.roadSegs) {
+      const length = Math.hypot(bx - ax, bz - az);
+      const dx = (bx - ax) / length, dz = (bz - az) / length;
+      for (let d = 0; d < length; d += rng.range(0.4, 1.3)) {
+        const offset = rng.pick([-1, 1]) * (2.55 + 3 * rng.next() ** 2);
+        const x = ax + dx * d - dz * offset, z = az + dz * d + dx * offset;
+        if (this.roadDist(x, z) < 2.5 || !this._farFromSites(x, z, 0)) continue;
+        const y = this.groundH(x, z) - 0.08;
+        const size = rng.range(0.2, 0.43);
+        const shade = rng.int(0, 1);
+        for (let j = -1; j <= 1; j++) {
+          const a = rng.range(-0.7, 0.7);
+          const u = (dz * Math.cos(a) + dx * Math.sin(a)) * size;
+          const v = (-dx * Math.cos(a) + dz * Math.sin(a)) * size;
+          const h = size * rng.range(0.65, 1.2);
+          const verts = tufts[shade + (j === 0 ? 1 : 0)];
+          const left = [x + u * (0.28 * j - 0.17), y, z + v * (0.28 * j - 0.17)];
+          const right = [x + u * (0.28 * j + 0.17), y, z + v * (0.28 * j + 0.17)];
+          const tip = [x + u * (0.7 * j + 0.12), y + h, z + v * (0.7 * j + 0.12)];
+          verts.push(...left, ...right, ...tip, ...right, ...left, ...tip);
+        }
+      }
+    }
+    const palette = this.art?.style.grass || [0x519039, 0x8db93a, 0xc6d84b];
+    tufts.forEach((vertices, i) => {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
+      geo.computeVertexNormals();
+      this.staticGroup.add(new THREE.Mesh(geo, toonMat(palette[i])));
+    });
+  }
+
   // ---------- дорожня стрічка з чітким краєм ----------
   _buildRoads() {
+    if(this.art){
+      const geo=drapeRoads(this);
+      const mat=new THREE.MeshToonMaterial({map:this.summerFields?summerTexture(true):countryTexture(this.art,true),
+        polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1});
+      const mesh=new THREE.Mesh(geo,mat);
+      mesh.name='roads';
+      mesh.receiveShadow=true;
+      this.roadGeometry=geo;
+      this.scene.add(mesh);
+      this._buildRoadGrass();
+    }else this._legacyRoads();
+    this._buildRoadPoles();
+  }
+
+  _legacyRoads() {
+    const textured = this.summerFields || this.art;
     const positions = [];
     const colors = [];
+    const uv = [];
     const cols = [-2.7, -1.9, 1.9, 2.7];
-    const cMain = new THREE.Color(this.biome.roadMain);
-    const cEdge = new THREE.Color(this.biome.roadEdge);
+    const cMain = new THREE.Color(textured ? 0xffffff : this.biome.roadMain);
+    const cEdge = new THREE.Color(textured ? 0xffffff : this.biome.roadEdge);
     const tmp = new THREE.Color();
     const pushV = (x, z, c) => {
-      positions.push(x, this.groundH(x, z) + 0.07, z);
+      const b = this.bridgeAt(x,z);
+      positions.push(x, b ? Math.min(b.top-.18,this.groundH(x,z)) : this.groundH(x,z)+.07, z);
       colors.push(c.r, c.g, c.b);
     };
     for (const line of this.roads) {
+      let offset = 0;
       for (let s = 0; s < line.length - 1; s++) {
         const [ax, az] = line[s];
         const [bx, bz] = line[s + 1];
         const len = Math.hypot(bx - ax, bz - az);
-        const steps = Math.max(2, Math.ceil(len / 4));
+        // На старті UKR камера стоїть рівно за 24 м від початку дороги.
+        // Шов кроком 4 м там збігається з камерою і псує інтерполяцію UV.
+        const steps = Math.max(2, Math.ceil(len / (textured ? 3.8 : 4)));
         const dx = (bx - ax) / len, dz = (bz - az) / len;
         const px = -dz, pz = dx; // перпендикуляр
         for (let i = 0; i < steps; i++) {
@@ -2415,6 +2332,11 @@ export class World {
             const o0 = cols[c], o1 = cols[c + 1];
             const isEdge = c !== 1;
             const col0 = isEdge ? cEdge : tmp.copy(cMain).offsetHSL(0, 0, this.fbmHi(x0 * 0.2, z0 * 0.2) * 0.03);
+            if (textured) {
+              const u0 = 0.5 + o0 / 5.4, u1 = 0.5 + o1 / 5.4;
+              const v0 = (offset + t0 * len) / 21.6, v1 = (offset + t1 * len) / 21.6;
+              uv.push(u0, v0, u1, v0, u1, v1, u0, v0, u1, v1, u0, v1);
+            }
             // два трикутники квада
             pushV(x0 + px * o0, z0 + pz * o0, col0);
             pushV(x0 + px * o1, z0 + pz * o1, col0);
@@ -2424,6 +2346,7 @@ export class World {
             pushV(x1 + px * o0, z1 + pz * o0, col0);
           }
         }
+        offset += len;
       }
     }
     const geo = new THREE.BufferGeometry();
@@ -2433,11 +2356,20 @@ export class World {
     const mat = new THREE.MeshToonMaterial({
       vertexColors: true, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
     });
+    if (textured) {
+      geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+      mat.map = this.art && !this.summerFields ? countryTexture(this.art, true) : summerTexture(true);
+      this._buildRoadGrass();
+    }
     const mesh = new THREE.Mesh(geo, mat);
     mesh.receiveShadow = true;
     this.scene.add(mesh);
 
-    // стовпи зв'язку вздовж дороги до вежі
+  }
+
+  _buildRoadPoles(){
+    // Стовпи потрібні на лініях зв’язку. Не прокладаємо їх крізь сади й святилища.
+    if(this.art&&!["UKR","POL","DEU","FRA"].includes(this.art.id))return;
     const poleM = toonMat(0x6e4f2f);
     const line = this.roads[2];
     for (let s = 0; s < line.length - 1; s++) {
@@ -2448,6 +2380,8 @@ export class World {
       for (let d = 10; d < len; d += 22) {
         const x = ax + dx * d - dz * 4.2;
         const z = az + dz * d + dx * 4.2;
+        if (this.inWater(x,z) || this.bridgeAt(x,z,6) || this.roadDist(x,z)<3.54
+          || Math.hypot(x-this.layout.tower.x,z-this.layout.tower.z)<11) continue;
         const y = this.groundH(x, z);
         const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.11, 4.6, 7), poleM);
         pole.position.set(x, y + 2.3, z);
@@ -2461,10 +2395,11 @@ export class World {
   }
 
   // ---------- рослинність (інстансована) ----------
-  _addCollider(x, z, r, occH = 0, occR = 0) {
-    // top — висота перешкоди: вище неї колайдер не діє (можна стояти на даху)
-    this.colliders.push({ x, z, r, top: occH > 0 ? occH : Infinity });
-    if (occH > 0) this.occluders.push({ x, z, r: occR || r, h: occH });
+  _addCollider(x, z, r, occH = null, occR = 0) {
+    // Від’ємна позначка є коректною у долині та біля води. Суцільна
+    // перешкода потрібна лише тоді, коли висоти взагалі не передали.
+    this.colliders.push({ x, z, r, top: occH ?? Infinity });
+    if (occH != null) this.occluders.push({ x, z, r: occR || r, h: occH });
   }
 
   _scatterPoints(count, minDist, accept) {
@@ -2485,6 +2420,17 @@ export class World {
   }
 
   _farFromSites(x, z, pad = 8) {
+    if (this.bridgeAt(x,z,2)||this.art&&onApproach(this,x,z)) return false;
+    if(this.pyramids&&this.pyramids.some(p=>Math.max(Math.abs(x-p.x),Math.abs(z-p.z))<p.r+pad+2.6))return false;
+    const ridge=this.map.landmarkParams?.greatwall;
+    if(ridge&&x>ridge.x-14-pad&&x<ridge.x+43+62*this.map.bound/205+pad&&
+       Math.abs(z-ridge.z)<10*this.map.bound/205+5.6+pad)return false;
+    for(const point of this.map.canisters||[])if(Math.hypot(point.x-x,point.z-z)<3)return false;
+    if (this.art) for (const h of this.map.houses || []) {
+      if (Math.abs(x-h.x)<5.4 && Math.abs(z-h.z)<5.4) return false;
+    }
+    if (this.ports && this.ports.some(p => Math.abs(z - p.site.z) < 3.5 + pad
+      && x > p.site.x - pad && x < p.landingX + 2 + pad)) return false;
     for (const key of ['rescue', 'tower', 'warehouse', 'arena']) {
       const s = this.layout[key];
       if (Math.hypot(x - s.x, z - s.z) < s.r + pad) return false;
@@ -2553,7 +2499,7 @@ export class World {
       const rockPts = this._scatterPoints(this.map.mapStyle === 'stone' ? 230 : 90, this.map.mapStyle === 'stone' ? 3.5 : 6, (x, z) =>
         Math.hypot(x, z) < this.layout.BOUND + 8 && this.roadDist(x, z) > 5 && this._farFromSites(x, z, 5));
       const rockGeo = new THREE.IcosahedronGeometry(1, 0);
-      const rockMat = new THREE.MeshToonMaterial({ color: 0xffffff, gradientMap: toonMat(0).gradientMap, flatShading: true });
+      const rockMat = new THREE.MeshToonMaterial({ color: 0xffffff, gradientMap: toonMat(0).gradientMap });
       const rocks = new THREE.InstancedMesh(rockGeo, rockMat, rockPts.length);
       const rockCols = [0xc9ab74, 0xb8995e, 0xd4b780];
       rockPts.forEach((p, i) => {
@@ -2632,7 +2578,10 @@ export class World {
     });
     oakTrunks.castShadow = true;
     oakCrowns.castShadow = true;
-    this.scene.add(oakTrunks, oakCrowns);
+    oakCrowns.name = 'oak';
+    const lowCrown = new THREE.IcosahedronGeometry(1.09, 0);
+    this.foliage.add(this.scene, oakCrowns, lowCrown);
+    this.scene.add(oakTrunks);
 
     // сосни: стовбур + 2 конуси
     const pTrunks = new THREE.InstancedMesh(trunkGeo, trunkMat, pines.length);
@@ -2676,13 +2625,14 @@ export class World {
       bushes.setColorAt(i, col.setHex(rng.pick(greens)));
     });
     bushes.castShadow = true;
-    this.scene.add(bushes);
+    bushes.name = 'bush';
+    this.foliage.add(this.scene, bushes, lowCrown);
 
     // камені
     const rockPts = this._scatterPoints(this.map.mapStyle === 'stone' ? 220 : 70, this.map.mapStyle === 'stone' ? 3.5 : 6, (x, z) =>
       Math.hypot(x, z) < this.layout.BOUND + 8 && this.roadDist(x, z) > 5 && this._farFromSites(x, z, 5));
     const rockGeo = new THREE.IcosahedronGeometry(1, 0);
-    const rockMat = new THREE.MeshToonMaterial({ color: 0xffffff, gradientMap: trunkMat.gradientMap, flatShading: true });
+    const rockMat = new THREE.MeshToonMaterial({ color: 0xffffff, gradientMap: trunkMat.gradientMap });
     const rocks = new THREE.InstancedMesh(rockGeo, rockMat, rockPts.length);
     const rockCols = [0x9aa3ad, 0x8a929c, 0xa8b0b8];
     rockPts.forEach((p, i) => {
@@ -2713,7 +2663,8 @@ export class World {
       flowers.setMatrixAt(i, m4);
       flowers.setColorAt(i, col.setHex(rng.pick(fCols)));
     });
-    this.scene.add(flowers);
+    flowers.name = 'meadow';
+    this.foliage.add(this.scene, flowers, new THREE.OctahedronGeometry(.106), 37);
     const stemGeo = new THREE.CylinderGeometry(0.015, 0.015, 0.22, 4);
     const stems = new THREE.InstancedMesh(stemGeo, toonMat(0x3f8f2f), flowerPts.length);
     flowerPts.forEach((p, i) => {
@@ -2863,103 +2814,122 @@ export class World {
     // стеля і дах
     const ceil = new THREE.Mesh(new THREE.BoxGeometry(w, 0.12, d), toonMat(0xd8cdbb));
     ceil.position.y = 0.4 + h;
-    const roof = new THREE.Mesh(this._prismGeo(w + 0.7, h * 0.5, d + 0.7), toonMat(roofC));
-    roof.position.y = 0.46 + h;
-    roof.castShadow = true;
-    g.add(ceil, roof);
-    if (this.biome.snow) {
-      const capH = h * 0.06;
-      const cap = new THREE.Mesh(this._prismGeo(w + 0.8, capH, d + 0.8), toonMat(0xf4f9fc));
-      cap.position.y = 0.46 + h + h * 0.5 + 0.04 - capH;
-      g.add(cap);
+    g.add(ceil);
+    if(!this.art){
+      const roof = new THREE.Mesh(this._prismGeo(w + 0.7, h * 0.5, d + 0.7), toonMat(roofC));
+      roof.position.y = 0.46 + h;
+      roof.castShadow = true;
+      g.add(roof);
+      if (this.biome.snow) {
+        const capH = h * 0.06;
+        const cap = new THREE.Mesh(this._prismGeo(w + 0.8, capH, d + 0.8), toonMat(0xf4f9fc));
+        cap.position.y = 0.46 + h + h * 0.5 + 0.04 - capH;
+        g.add(cap);
+      }
+
+      // відчинені двері (запрошують зайти)
+      const door = new THREE.Mesh(new THREE.BoxGeometry(doorW - 0.15, 1.95, 0.08), toonMat(0x6b4226));
+      door.position.set(-w / 2 + frontL + 0.1, 0.4 + 1.0, -d / 2 - 0.45);
+      door.rotation.y = 1.9;
+      g.add(door);
+
+      // вікна (передні + бічні)
     }
-
-    // відчинені двері (запрошують зайти)
-    const door = new THREE.Mesh(new THREE.BoxGeometry(doorW - 0.15, 1.95, 0.08), toonMat(0x6b4226));
-    door.position.set(-w / 2 + frontL + 0.1, 0.4 + 1.0, -d / 2 - 0.45);
-    door.rotation.y = 1.9;
-    g.add(door);
-
-    // вікна (передні + бічні)
-    const frameM = toonMat(0xffffff);
-    const glassM = toonMat(0x9fd8ff, 0x4fb8ff, 0.25);
-    const addWindow = (wx, wy, wz, rotY) => {
-      const wg = new THREE.Group();
-      const frame = new THREE.Mesh(new THREE.BoxGeometry(0.95, 1.0, 0.08), frameM);
-      const glass = new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.82, 0.09), glassM);
-      wg.add(frame, glass);
-      wg.position.set(wx, wy, wz);
-      wg.rotation.y = rotY;
-      g.add(wg);
-    };
-    addWindow(w / 2 - frontR / 2, 0.4 + h * 0.55, -d / 2 - 0.03, 0);
-    addWindow(-w / 2 - 0.03, 0.4 + h * 0.55, 0, Math.PI / 2);
-    addWindow(w / 2 + 0.03, 0.4 + h * 0.55, 0, Math.PI / 2);
-
-    // лампа під стелею + тепле світло (найдешевший спосіб оживити кімнату)
-    const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.14, 8, 6), toonMat(0xfff2c2, 0xffd56b, 0.9));
-    lamp.position.set(0, 0.4 + h - 0.25, 0);
-    g.add(lamp);
-    // Реальне точкове світло у кожному будинку — лише на явному «high».
-    // distance=9 надворі майже не видно; на 'auto'/'fast' лишається тільки
-    // емісивна лампа (без втрат для ока, але без зайвого GPU-pass на телефоні).
-    if (this.quality.lights) {
-      const pl = new THREE.PointLight(0xffd9a0, 5, 9, 1.4);
-      pl.position.set(0, 0.4 + h - 0.4, 0);
-      g.add(pl);
-    }
-    // килимок і картина — затишок
-    const rug = new THREE.Mesh(new THREE.CircleGeometry(1.1, 14), toonMat(0xc9605a));
-    rug.rotation.x = -Math.PI / 2;
-    rug.position.set(0, 0.52, 0.3);
-    g.add(rug);
-    const frame = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.6, 0.05), toonMat(0x8a5a32));
-    frame.position.set(0.8, 0.4 + h * 0.6, d / 2 - 0.12);
-    const art = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.45, 0.06), toonMat(0x6fc3ff));
-    art.position.set(0.8, 0.4 + h * 0.6, d / 2 - 0.13);
-    g.add(frame, art);
-
-    // меблі (з колайдерами в локальних координатах)
     const furn = [];
-    const woodM = toonMat(0x8a5a32);
-    const bed = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.55, 1.1), toonMat(0xc9605a));
-    bed.position.set(-w / 2 + 1.25, 0.72, d / 2 - 0.85);
-    const pillow = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.18, 0.7), toonMat(0xf5f0e0));
-    pillow.position.set(-w / 2 + 0.55, 1.05, d / 2 - 0.85);
-    furn.push([bed, 1.0], [pillow, 0]);
-    const table = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.1, 0.9), woodM);
-    table.position.set(w / 2 - 1.4, 1.05, 0.4);
-    const tLeg = new THREE.Mesh(new THREE.BoxGeometry(1.1, 1.0, 0.12), woodM);
-    tLeg.position.set(w / 2 - 1.4, 0.55, 0.4);
-    furn.push([table, 0.8], [tLeg, 0]);
-    const wardrobe = new THREE.Mesh(new THREE.BoxGeometry(1.1, 2.1, 0.6), woodM);
-    wardrobe.position.set(w / 2 - 0.8, 0.4 + 1.05, -d / 2 + 0.55);
-    furn.push([wardrobe, 0.7]);
-    const stove = new THREE.Mesh(new THREE.BoxGeometry(0.9, 1.4, 0.9), toonMat(0xe8e2d0));
-    stove.position.set(-w / 2 + 0.75, 0.4 + 0.7, -d / 2 + 0.75);
-    furn.push([stove, 0.7]);
-    for (const [m] of furn) {
-      m.castShadow = false;
-      g.add(m);
-    }
+    const variant=this.map.houses.indexOf(opts)%3;
+    const plan=this.art?roomPlan(w,d,variant):null;
+    const spots=plan?roomSpots(w,d,plan,opts.surprise):null;
+    if(plan){
+      furnish(this,x,z,ry,w,d,h,plan,variant);
+      if(this.quality.lights)this.art.interior(x,gy+h-.242,z);
+    }else{
+      const frameM = toonMat(0xffffff);
+      const glassM = toonMat(0x9fd8ff, 0x4fb8ff, 0.25);
+      const addWindow = (wx, wy, wz, rotY) => {
+        const wg = new THREE.Group();
+        const frame = new THREE.Mesh(new THREE.BoxGeometry(0.95, 1.0, 0.08), frameM);
+        const glass = new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.82, 0.09), glassM);
+        wg.add(frame, glass);
+        wg.position.set(wx, wy, wz);
+        wg.rotation.y = rotY;
+        g.add(wg);
+      };
+      addWindow(w / 2 - frontR / 2, 0.4 + h * 0.55, -d / 2 - 0.03, 0);
+      addWindow(-w / 2 - 0.03, 0.4 + h * 0.55, 0, Math.PI / 2);
+      addWindow(w / 2 + 0.03, 0.4 + h * 0.55, 0, Math.PI / 2);
 
+      // лампа під стелею + тепле світло (найдешевший спосіб оживити кімнату)
+      const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.14, 8, 6), toonMat(0xfff2c2, 0xffd56b, 0.9));
+      lamp.position.set(0, 0.4 + h - 0.25, 0);
+      g.add(lamp);
+      // Реальне точкове світло у кожному будинку — лише на явному «high».
+      // distance=9 надворі майже не видно; на 'auto'/'fast' лишається тільки
+      // емісивна лампа (без втрат для ока, але без зайвого GPU-pass на телефоні).
+      if (this.quality.lights) {
+        const pl = new THREE.PointLight(0xffd9a0, 5, 9, 1.4);
+        pl.position.set(0, 0.4 + h - 0.4, 0);
+        g.add(pl);
+      }
+      // килимок і картина — затишок
+      const rug = new THREE.Mesh(new THREE.CircleGeometry(1.1, 14), toonMat(0xc9605a));
+      rug.rotation.x = -Math.PI / 2;
+      rug.position.set(0, 0.52, 0.3);
+      g.add(rug);
+      const frame = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.6, 0.05), toonMat(0x8a5a32));
+      frame.position.set(0.8, 0.4 + h * 0.6, d / 2 - 0.12);
+      const art = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.45, 0.06), toonMat(0x6fc3ff));
+      art.position.set(0.8, 0.4 + h * 0.6, d / 2 - 0.13);
+      g.add(frame, art);
+
+      // меблі (з колайдерами в локальних координатах)
+      const woodM = toonMat(0x8a5a32);
+      const bed = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.55, 1.1), toonMat(0xc9605a));
+      bed.position.set(-w / 2 + 1.25, 0.72, d / 2 - 0.85);
+      const pillow = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.18, 0.7), toonMat(0xf5f0e0));
+      pillow.position.set(-w / 2 + 0.55, 1.05, d / 2 - 0.85);
+      furn.push([bed, 1.0], [pillow, 0]);
+      const table = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.1, 0.9), woodM);
+      table.position.set(w / 2 - 1.4, 1.05, 0.4);
+      const tLeg = new THREE.Mesh(new THREE.BoxGeometry(1.1, 1.0, 0.12), woodM);
+      tLeg.position.set(w / 2 - 1.4, 0.55, 0.4);
+      furn.push([table, 0.8], [tLeg, 0]);
+      const wardrobe = new THREE.Mesh(new THREE.BoxGeometry(1.1, 2.1, 0.6), woodM);
+      wardrobe.position.set(w / 2 - 0.8, 0.4 + 1.05, -d / 2 + 0.55);
+      furn.push([wardrobe, 0.7]);
+      const stove = new THREE.Mesh(new THREE.BoxGeometry(0.9, 1.4, 0.9), toonMat(0xe8e2d0));
+      stove.position.set(-w / 2 + 0.75, 0.4 + 0.7, -d / 2 + 0.75);
+      furn.push([stove, 0.7]);
+      for (const [m] of furn) {
+        m.castShadow = false;
+        g.add(m);
+      }
+
+    }
     g.position.set(x, gy, z);
     g.rotation.y = ry;
     this.staticGroup.add(g);
+    const roofFloor=house(this,x,z,ry,w,d,h,roofC,true,variant);
     const floorTop = gy + 0.51;
     this.floors.push({ x, z, ry, w: w + 0.5, d: d + 0.5, top: floorTop });
     // дах — теж поверхня зі схилом: ходиться як по справжньому даху
-    this.floors.push({ x, z, ry, w: w + 0.7, d: d + 0.7, top: gy + 0.46 + h, slope: h * 0.5 });
+    this.floors.push(roofFloor || { x, z, ry, w: w + 0.7, d: d + 0.7, top: gy + 0.46 + h, slope:h*.5 });
 
     // колайдери стін (повертаємо локальні координати на ry)
-    const top = gy + h + 0.5;
+    const top = gy + h + (this.art ? .302 : .5);
     this._addWallColliders(x, z, ry, -w / 2, -d / 2, w / 2, -d / 2, top, frontL + doorW / 2, doorW + 0.5);
     this._addWallColliders(x, z, ry, -w / 2, d / 2, w / 2, d / 2, top);
     this._addWallColliders(x, z, ry, -w / 2, -d / 2, -w / 2, d / 2, top);
     this._addWallColliders(x, z, ry, w / 2, -d / 2, w / 2, d / 2, top);
     // меблі-колайдери
     const cosR = Math.cos(ry), sinR = Math.sin(ry);
-    for (const [m, r] of furn) {
+    this.entrances.push({
+      x: x + doorOff * cosR - d / 2 * sinR, z: z - doorOff * sinR - d / 2 * cosR,
+      c: cosR, s: sinR, depth: d, half: w / 2, offset: doorOff, top,
+    });
+    if(plan)for(const p of plan){
+      this.colliders.push({x:x+p.x*cosR+p.z*sinR,z:z-p.x*sinR+p.z*cosR,r:p.r,top:gy+p.top});
+    }
+    else for (const [m, r] of furn) {
       if (r <= 0) continue;
       const wx = x + m.position.x * cosR + m.position.z * sinR;
       const wz = z - m.position.x * sinR + m.position.z * cosR;
@@ -2970,8 +2940,9 @@ export class World {
     const lootTypes = ['ammo', 'medkit', 'grenade'];
     const lootN = opts.surprise ? 3 : 2;
     for (let i = 0; i < lootN; i++) {
-      const lx = rng.range(-w / 2 + 1.4, w / 2 - 1.4);
-      const lz = rng.range(-d / 2 + 1.6, d / 2 - 1.6);
+      let lx = rng.range(-w / 2 + 1.4, w / 2 - 1.4);
+      let lz = rng.range(-d / 2 + 1.6, d / 2 - 1.6);
+      if(spots)({x:lx,z:lz}=spots.take(lx,lz));
       this.lootSpots.push({
         x: x + lx * cosR + lz * sinR,
         z: z - lx * sinR + lz * cosR,
@@ -2981,8 +2952,9 @@ export class World {
     }
     // зомбі-сюрприз за меблями
     if (opts.surprise) {
-      const sx = x + (w / 2 - 1.6) * cosR + 0.8 * sinR;
-      const sz = z - (w / 2 - 1.6) * sinR + 0.8 * cosR;
+      const guest=spots?.guest||{x:w/2-1.6,z:.8};
+      const sx = x + guest.x*cosR + guest.z*sinR;
+      const sz = z - guest.x*sinR + guest.z*cosR;
       this.surpriseSpots.push({ x: sx, z: sz });
     }
     return g;
@@ -3067,53 +3039,56 @@ export class World {
     const walls = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), toonMat(wallC));
     walls.position.y = 0.4 + h / 2;
     walls.castShadow = true;
-    const roof = new THREE.Mesh(this._prismGeo(w + 0.7, h * 0.55, d + 0.7), toonMat(roofC));
-    roof.position.y = 0.4 + h;
-    roof.castShadow = true;
-    g.add(found, walls, roof);
-    if (this.biome.snow) {
-      // снігова шапка на даху
-      const capH = h * 0.06;
-      const cap = new THREE.Mesh(this._prismGeo(w + 0.8, capH, d + 0.8), toonMat(0xf4f9fc));
-      cap.position.y = 0.4 + h + h * 0.55 + 0.04 - capH;
-      g.add(cap);
+    g.add(found, walls);
+    if(!this.art){
+      const roof = new THREE.Mesh(this._prismGeo(w + 0.7, h * 0.55, d + 0.7), toonMat(roofC));
+      roof.position.y = 0.4 + h;
+      roof.castShadow = true;
+      g.add(roof);
+      if (this.biome.snow) {
+        // снігова шапка на даху
+        const capH = h * 0.06;
+        const cap = new THREE.Mesh(this._prismGeo(w + 0.8, capH, d + 0.8), toonMat(0xf4f9fc));
+        cap.position.y = 0.4 + h + h * 0.55 + 0.04 - capH;
+        g.add(cap);
+      }
+
+      // димар
+      const chim = new THREE.Mesh(new THREE.BoxGeometry(0.5, 1.1, 0.5), toonMat(0xb0654a));
+      chim.position.set(w * 0.25, 0.4 + h + h * 0.35, d * 0.18);
+      chim.castShadow = true;
+      g.add(chim);
+
+      // двері (фронт -Z)
+      const doorM = toonMat(0x6b4226);
+      const door = new THREE.Mesh(new THREE.BoxGeometry(0.95, 1.7, 0.1), doorM);
+      door.position.set(0, 0.4 + 0.85, -d / 2 - 0.03);
+      const lintel = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.12, 0.14), toonMat(0xffffff));
+      lintel.position.set(0, 0.4 + 1.78, -d / 2 - 0.03);
+      g.add(door, lintel);
+
+      // вікна
+      const frameM = toonMat(0xffffff);
+      const glassM = toonMat(0x9fd8ff, 0x4fb8ff, 0.25);
+      const addWindow = (wx, wy, wz, rotY) => {
+        const wg = new THREE.Group();
+        const frame = new THREE.Mesh(new THREE.BoxGeometry(0.95, 1.0, 0.08), frameM);
+        const glass = new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.82, 0.09), glassM);
+        const bar = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.82, 0.1), frameM);
+        const bar2 = new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.06, 0.1), frameM);
+        wg.add(frame, glass, bar, bar2);
+        wg.position.set(wx, wy, wz);
+        wg.rotation.y = rotY;
+        g.add(wg);
+      };
+      addWindow(-w * 0.28, 0.4 + h * 0.55, -d / 2 - 0.03, 0);
+      addWindow(w * 0.28, 0.4 + h * 0.55, -d / 2 - 0.03, 0);
+      addWindow(-w / 2 - 0.03, 0.4 + h * 0.55, 0, Math.PI / 2);
+      addWindow(w / 2 + 0.03, 0.4 + h * 0.55, 0, Math.PI / 2);
+
+      // фахверкові балки (німецький стиль)
     }
-
-    // димар
-    const chim = new THREE.Mesh(new THREE.BoxGeometry(0.5, 1.1, 0.5), toonMat(0xb0654a));
-    chim.position.set(w * 0.25, 0.4 + h + h * 0.35, d * 0.18);
-    chim.castShadow = true;
-    g.add(chim);
-
-    // двері (фронт -Z)
-    const doorM = toonMat(0x6b4226);
-    const door = new THREE.Mesh(new THREE.BoxGeometry(0.95, 1.7, 0.1), doorM);
-    door.position.set(0, 0.4 + 0.85, -d / 2 - 0.03);
-    const lintel = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.12, 0.14), toonMat(0xffffff));
-    lintel.position.set(0, 0.4 + 1.78, -d / 2 - 0.03);
-    g.add(door, lintel);
-
-    // вікна
-    const frameM = toonMat(0xffffff);
-    const glassM = toonMat(0x9fd8ff, 0x4fb8ff, 0.25);
-    const addWindow = (wx, wy, wz, rotY) => {
-      const wg = new THREE.Group();
-      const frame = new THREE.Mesh(new THREE.BoxGeometry(0.95, 1.0, 0.08), frameM);
-      const glass = new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.82, 0.09), glassM);
-      const bar = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.82, 0.1), frameM);
-      const bar2 = new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.06, 0.1), frameM);
-      wg.add(frame, glass, bar, bar2);
-      wg.position.set(wx, wy, wz);
-      wg.rotation.y = rotY;
-      g.add(wg);
-    };
-    addWindow(-w * 0.28, 0.4 + h * 0.55, -d / 2 - 0.03, 0);
-    addWindow(w * 0.28, 0.4 + h * 0.55, -d / 2 - 0.03, 0);
-    addWindow(-w / 2 - 0.03, 0.4 + h * 0.55, 0, Math.PI / 2);
-    addWindow(w / 2 + 0.03, 0.4 + h * 0.55, 0, Math.PI / 2);
-
-    // фахверкові балки (німецький стиль)
-    if (this.biome.timber) {
+    if (this.biome.timber && !this.art) {
       const beamM = toonMat(0x4a3a2c);
       for (const bz of [-d / 2 - 0.05, d / 2 + 0.05]) {
         for (const bx of [-w / 2 + 0.15, 0, w / 2 - 0.15]) {
@@ -3139,6 +3114,7 @@ export class World {
     g.rotation.y = ry;
     this.staticGroup.add(g);
 
+    if(this.art)this.floors.push(house(this,x,z,ry,w,d,h,roofC,false,this.map.houses.indexOf(opts)%3));
     // колайдери — ланцюжок кіл уздовж довшої осі з урахуванням повороту
     const long = Math.max(w, d), short = Math.min(w, d);
     const n = Math.max(1, Math.round(long / short));
@@ -3149,7 +3125,7 @@ export class World {
       const lz = axisAlongX ? 0 : t;
       const cx = x + lx * Math.cos(ry) + lz * Math.sin(ry);
       const cz = z - lx * Math.sin(ry) + lz * Math.cos(ry);
-      this._addCollider(cx, cz, short / 2 + 0.25, gy + h + 0.5, short / 2 + 0.2);
+      this._addCollider(cx, cz, short / 2 + 0.25, gy + h + (this.art ? .264 : .5), short / 2 + 0.2);
     }
     return g;
   }
@@ -3165,7 +3141,8 @@ export class World {
     if (extras.includes('fences')) this._buildFences();
     this._buildHay();
     for (const s of this.map.signs || []) {
-      this._makeSign(s.x, s.z, this.biome.signText, s.ry || 0);
+      const sign=this.map.art==='SWE'?t('ФІОРД СЯЙВА'):this.map.art==='ESP'?t('ПЛОЩА СОЛЬ'):this.biome.signText;
+      this._makeSign(s.x, s.z, sign, s.ry || 0);
     }
   }
 
@@ -3205,17 +3182,27 @@ export class World {
     const lampHeadM = toonMat(0xffd97a, 0xffc233, this.biome.lampGlow).clone();
     lampHeadM.userData = {};
     this.lampHeadM = lampHeadM; // вночі розгоряється (setNight)
-    for (const [lx, lz] of [[10, 130], [2, 90], [10, 50], [-4, 24], [12, 14], [-8, -2]]) {
-      const ly = this.groundH(lx, lz);
-      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.09, 3.4, 8), lampM);
-      pole.position.set(lx, ly + 1.7, lz);
-      pole.castShadow = true;
-      const head = new THREE.Mesh(new THREE.SphereGeometry(0.22, 10, 8), lampHeadM);
-      head.position.set(lx, ly + 3.5, lz);
-      this.staticGroup.add(pole);
-      this.scene.add(head); // НЕ в staticGroup: запікання з'їдає emissive, а вночі ліхтар світиться
-      this._addCollider(lx, lz, 0.25, ly + 3.2, 0.15);
+    const points=this.art?streetLights(this):[[10,130],[2,90],[10,50],[-4,24],[12,14],[-8,-2]];
+    this.streetLights=points;
+    if(!points.length){lampHeadM.dispose();this.lampHeadM=null;return}
+    const heads=new THREE.InstancedMesh(new THREE.CylinderGeometry(.194,.264,.51,6),lampHeadM,points.length);
+    heads.name='streetlamps';
+    if(this.art?.id==='EGY')desertLanterns(this,points);
+    const matrix=new THREE.Matrix4();
+    const poleGeo=new THREE.CylinderGeometry(.069,.129,3.669,8);
+    const hoodGeo=new THREE.CylinderGeometry(.037,.416,.259,6);
+    const footGeo=new THREE.CylinderGeometry(.168,.247,.689,7);
+    for(const [i,[lx,lz]] of points.entries()){
+      const ly=this.groundH(lx,lz);
+      if(this.art?.id!=='EGY')for(const [geo,y] of [[poleGeo,1.437],[hoodGeo,3.871],[footGeo,.241]]){
+        const part=new THREE.Mesh(geo,lampM);
+        part.position.set(lx,ly+y,lz);
+        this.staticGroup.add(part);
+      }
+      heads.setMatrixAt(i,matrix.makeTranslation(lx,ly+3.49,lz));
+      this._addCollider(lx,lz,.25,ly+3.726,.15);
     }
+    this.scene.add(heads);
   }
 
   _buildFences() {
@@ -3248,8 +3235,26 @@ export class World {
         this.staticGroup.add(rail);
       }
     };
-    addFenceRun(12, 35, 12, 45); addFenceRun(12, 45, 25, 45); addFenceRun(25, 45, 25, 35);
-    addFenceRun(-20, 25, -20, 36); addFenceRun(-20, 36, -9, 36);
+    if(this.art){
+      for(const home of this.map.houses.filter(h=>h.enterable).slice(0,5)){
+        const c=Math.cos(home.ry),s=Math.sin(home.ry);
+        const point=(u,v)=>[home.x+c*u+s*v,home.z-s*u+c*v];
+        for(const [x,z,u,v] of [[-5.3,-4,-5.3,4],[-5.3,4,5.3,4],[5.3,4,5.3,-4]]){
+          const a=point(x,z),b=point(u,v);
+          let ok=true;
+          for(let i=0;i<=10;i++){
+            const px=lerp(a[0],b[0],i/10),pz=lerp(a[1],b[1],i/10);
+            if(this.roadDist(px,pz)<3.35||this.inWater(px,pz)||this.map.houses.some(h=>h!==home&&Math.hypot(h.x-px,h.z-pz)<5.2)){
+              ok=false;break;
+            }
+          }
+          if(ok)addFenceRun(...a,...b);
+        }
+      }
+    }else{
+      addFenceRun(12,35,12,45);addFenceRun(12,45,25,45);addFenceRun(25,45,25,35);
+      addFenceRun(-20,25,-20,36);addFenceRun(-20,36,-9,36);
+    }
   }
 
   _buildHay() {
@@ -3257,7 +3262,7 @@ export class World {
     const hayM = toonMat(0xe2c044);
     for (let i = 0; i < (this.biome.hay ? 7 : 0); i++) {
       const hx = this.rng.range(55, 95), hz = this.rng.range(-15, 30);
-      if (this.roadDist(hx, hz) < 5) continue;
+      if (this.roadDist(hx,hz)<5||this.inWater(hx,hz)||this.map.houses.some(h=>Math.hypot(h.x-hx,h.z-hz)<6.1))continue;
       const hy = this.groundH(hx, hz);
       const hay = new THREE.Mesh(new THREE.CylinderGeometry(0.8, 0.8, 1.3, 12), hayM);
       hay.rotation.z = Math.PI / 2;
@@ -3285,20 +3290,21 @@ export class World {
     ctx.fillStyle = '#ffeebf';
     ctx.font = 'bold 58px Arial, sans-serif';
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText(text, 256, 68);
+    const size=Math.min(58,Math.floor(58*461/Math.max(1,ctx.measureText(text).width)));
+    ctx.font='900 '+size+'px Arial, sans-serif';
+    ctx.fillText(text,256,68,470);
     const tex = new THREE.CanvasTexture(cv);
     tex.colorSpace = THREE.SRGBColorSpace;
-    const board = new THREE.Mesh(
-      new THREE.BoxGeometry(2.6, 0.66, 0.1),
-      [toonMat(0x8a5a32), toonMat(0x8a5a32), toonMat(0x8a5a32), toonMat(0x8a5a32),
-        new THREE.MeshBasicMaterial({ map: tex }), toonMat(0x8a5a32)]
-    );
+    const board = new THREE.Mesh(new THREE.BoxGeometry(2.64, .70, .1), toonMat(0x603e27));
     board.position.y = 1.9;
-    board.castShadow = true;
     g.add(post, board);
+    const face = new THREE.Mesh(new THREE.PlaneGeometry(2.6, .66), new THREE.MeshBasicMaterial({ map: tex }));
+    face.position.set(x + .055 * Math.sin(ry), y + 1.9, z + .055 * Math.cos(ry));
+    face.rotation.y = ry;
+    this.scene.add(face);
     g.position.set(x, y, z);
     g.rotation.y = ry;
-    this.scene.add(g);
+    this.staticGroup.add(g);
     this._addCollider(x, z, 0.25, y + 2, 0.15);
   }
 
@@ -3479,6 +3485,13 @@ export class World {
     const stoneM2 = toonMat(0x767e88);
     const ironM = toonMat(0x303846);
     const woodM = toonMat(0x5f3d28);
+    const snow = toonMat(0xe4f6ff), tile = toonMat(0x35557e), gold = toonMat(0xffc457);
+    const brick = (w, h, d, cx, cy, cz, mat, group = this.staticGroup) => {
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+      mesh.position.set(cx, cy, cz);
+      group.add(mesh);
+      return mesh;
+    };
     // кутові вежі
     this.castleTowerSpawns = [];
     for (let i = 0; i < 4; i++) {
@@ -3519,12 +3532,18 @@ export class World {
       block.rotation.y = -ang - Math.PI / 2;
       block.castShadow = true;
       this.staticGroup.add(block);
+      brick(5.04, 0.28, 2.45, bx, by + h + 0.12, bz, snow).rotation.y = block.rotation.y;
+      brick(5.02, 0.35, 2.3, bx, by + h - 1.1, bz, tile).rotation.y = block.rotation.y;
+      const slit = brick(0.42, 1.9, 0.15, bx + Math.cos(ang) * 1.14, by + 5.1,
+        bz + Math.sin(ang) * 1.14, ironM);
+      slit.rotation.y = block.rotation.y;
       this._addCollider(bx, bz, 2.6, by + h, 2.1);
     }
 
     // справжня двостулкова брама на дорозі до замку
     const gateZ = z + r;
     const gateY = this.groundH(x, gateZ);
+    const windows = new THREE.Group();
     for (const side of [-1, 1]) {
       const px = x + side * 6;
       const py = this.groundH(px, gateZ);
@@ -3533,14 +3552,30 @@ export class World {
       col.castShadow = true;
       this.staticGroup.add(col);
       this._addCollider(px, gateZ, 1.9, py + 10, 1.7);
+      // Засніжені вартові вежі з прапорами й двоколірними штандартами.
+      for (const h of [0.55, 6.7, 9.5]) brick(3.35, 0.42, 3.5, px, py + h, gateZ, stoneM2);
+      brick(3.7, 0.3, 3.8, px, py + 10, gateZ, snow);
+      const turret = new THREE.Mesh(new THREE.ConeGeometry(2.7, 4.1, 4), tile);
+      turret.rotation.y = Math.PI / 4;
+      turret.position.set(px, py + 12.15, gateZ);
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.09, 2, 6), gold);
+      pole.position.set(px, py + 14.8, gateZ);
+      this.staticGroup.add(turret, pole);
+      brick(1.34, 3.4, 0.09, px, py + 4.6, gateZ + 1.67, toonMat(0xc62d42));
+      brick(1.34, 1.45, 0.1, px, py + 5.6, gateZ + 1.69, snow);
+      brick(0.48, 0.48, 0.11, px, py + 4.68, gateZ + 1.73, gold).rotation.z = Math.PI / 4;
+      brick(0.78, 1.55, 0.1, px, py + 8.15, gateZ + 1.63, ironM);
+      brick(0.36, 1.22, 0.1, px, py + 8.15, gateZ + 1.68, gold, windows);
+      brick(0.58, 0.07, 0.1, px, py + 8.26, gateZ + 1.72, ironM);
       const flagGeo = new THREE.PlaneGeometry(1.6, 0.9, 6, 2);
       const flag = new THREE.Mesh(flagGeo, new THREE.MeshToonMaterial({
-        color: 0x8d3bbd, gradientMap: toonMat(0).gradientMap, side: THREE.DoubleSide,
+        color: 0xd53549, gradientMap: toonMat(0).gradientMap, side: THREE.DoubleSide,
       }));
-      flag.position.set(px + 0.85, py + 10.8, gateZ);
+      flag.position.set(px + 0.8, py + 15.3, gateZ);
       this.scene.add(flag);
       this.animatedFlags.push(flag);
     }
+    this.scene.add(this.bakeWindows(windows));
     const gateGroup = new THREE.Group();
     const doors = [];
     for (const side of [-1, 1]) {
@@ -3549,8 +3584,15 @@ export class World {
       door.castShadow = true;
       gateGroup.add(door);
       doors.push(door);
+      for (let j = 0; j < 6; j++) {
+        brick(0.71, 6.32, 0.05, side * (0.4 + j * 0.75), 3.2, 0.24,
+          toonMat(j % 2 ? 0x955738 : 0x84472d), gateGroup);
+      }
+      const handle = new THREE.Mesh(new THREE.TorusGeometry(0.31, 0.07, 6, 12), gold);
+      handle.position.set(side * 0.62, 2.65, 0.36);
+      gateGroup.add(handle);
       for (let yBand = 1.1; yBand < 6.3; yBand += 2.0) {
-        const band = new THREE.Mesh(new THREE.BoxGeometry(4.6, 0.22, 0.52), ironM);
+        const band = new THREE.Mesh(new THREE.BoxGeometry(4.6, 0.22, 0.58), ironM);
         band.position.set(side * 2.27, yBand, 0);
         gateGroup.add(band);
       }
@@ -3558,6 +3600,14 @@ export class World {
     const lintel = new THREE.Mesh(new THREE.BoxGeometry(15, 2.0, 3.4), stoneM2);
     lintel.position.set(0, 7.4, 0);
     gateGroup.add(lintel);
+    brick(9.4, 0.35, 3.65, 0, 8.49, 0, snow, gateGroup);
+    for (let i = -3; i <= 3; i++) {
+      brick(0.84, 0.92, 1.1, i * 1.32, 9.08, 1, stoneM, gateGroup);
+      brick(0.94, 0.2, 1.2, i * 1.32, 9.58, 1, snow, gateGroup);
+    }
+    brick(1.52, 1.52, 0.12, 0, 7.4, 1.79, gold, gateGroup).rotation.z = Math.PI / 4;
+    brick(1.16, 1.16, 0.12, 0, 7.4, 1.87, tile, gateGroup).rotation.z = Math.PI / 4;
+    bakeGroupMeshes(gateGroup, { castShadow: true, receiveShadow: true });
     gateGroup.position.set(x, gateY, gateZ + 0.15);
     gateGroup.visible = false;
     this.scene.add(gateGroup);
@@ -3576,7 +3626,6 @@ export class World {
     const dungeonShell = new THREE.Group();
     const mouth = new THREE.Mesh(new THREE.BoxGeometry(6.6, 5.4, 0.35), toonMat(0x171b24));
     mouth.position.set(0, 2.7, 0.8);
-    dungeonShell.add(mouth);
     for (const side of [-1, 1]) {
       const jamb = new THREE.Mesh(new THREE.BoxGeometry(1.3, 6.2, 2.6), stoneM2);
       jamb.position.set(side * 3.7, 3.1, 0);
@@ -3590,16 +3639,20 @@ export class World {
     this.staticGroup.add(dungeonShell);
 
     const grate = new THREE.Group();
+    // Заслінка зникає разом з ґратами. У нерухомому мурі вона лишалася
+    // чорною стіною навіть після відкриття проходу.
+    grate.add(mouth);
     for (let bx = -3; bx <= 3; bx += 1) {
       const bar = new THREE.Mesh(new THREE.BoxGeometry(0.16, 5.2, 0.2), ironM);
-      bar.position.set(bx, 2.6, 0);
+      bar.position.set(bx, 2.6, 1.05);
       grate.add(bar);
     }
     for (const by of [1.0, 3.0, 5.0]) {
       const bar = new THREE.Mesh(new THREE.BoxGeometry(6.3, 0.18, 0.22), ironM);
-      bar.position.set(0, by, 0);
+      bar.position.set(0, by, 1.05);
       grate.add(bar);
     }
+    bakeGroupMeshes(grate, { castShadow: true, receiveShadow: true });
     grate.position.set(dungeonX + 0.35, dungeonSurfaceY, z);
     grate.rotation.y = Math.PI / 2;
     grate.visible = false;
@@ -3637,21 +3690,25 @@ export class World {
     rampCeiling.rotation.z = -rampAngle;
     for (const [w, d, px, pz] of [
       [10, 8.4, tunnelStartX + 15, z],
-      [8.4, 10, tunnelStartX + 20, z + 5],
-      [20, 8.4, tunnelStartX + 30, tunnelEndZ],
+      [8.4, 11.32, tunnelStartX + 20, z + 4.34],
+      [21.32, 8.4, tunnelStartX + 29.34, tunnelEndZ],
     ]) {
-      addBox(w, 0.35, d, px, dungeonY + 0.08, pz, floorM);
+      addBox(w, 0.35, d, px, dungeonY - 0.195, pz, floorM);
       addBox(w, 0.45, d, px, dungeonY + 6.1, pz, ceilingM);
     }
+    const undergroundWalls=this.colliders.length, undergroundCover=this.occluders.length;
     const wallSpecs = [
       [20, 0.6, tunnelStartX + 10, z - 4.2],
       [16, 0.6, tunnelStartX + 8, z + 4.2],
-      [0.6, 4.2, tunnelStartX + 20, z - 2.1],
-      [0.6, 10, tunnelStartX + 15.8, z + 5],
-      [0.6, 6, tunnelStartX + 24.2, z + 3],
-      [4.2, 0.6, tunnelStartX + 17.9, tunnelEndZ],
+      // Біля обох кутів лишається місце для повороту плечей і камери.
+      [0.6, 2.88, tunnelStartX + 20, z - 2.76],
+      [4.2, 0.6, tunnelStartX + 22.1, z - 1.32],
+      [0.6, 5.8, tunnelStartX + 15.8, z + 7.1],
+      [0.6, 7.12, tunnelStartX + 24.2, z + 2.24],
+      [2.88, 0.6, tunnelStartX + 17.24, tunnelEndZ],
+      [0.6, 4.2, tunnelStartX + 18.68, tunnelEndZ + 2.1],
       [16, 0.6, tunnelStartX + 32, tunnelEndZ - 4.2],
-      [20, 0.6, tunnelStartX + 30, tunnelEndZ + 4.2],
+      [21.32, 0.6, tunnelStartX + 29.34, tunnelEndZ + 4.2],
     ];
     for (const [w, d, px, pz] of wallSpecs) {
       addBox(w, 6, d, px, dungeonY + 3, pz, tunnelM);
@@ -3665,7 +3722,7 @@ export class World {
     // місця для 16 ворогів, полонених і нормального бою, а не тісної кімнати.
     const chamberSize = 18;
     const chamberX = tunnelEndX + chamberSize / 2;
-    addBox(chamberSize, 0.35, chamberSize, chamberX, dungeonY + 0.08, tunnelEndZ, floorM);
+    addBox(chamberSize, 0.35, chamberSize, chamberX, dungeonY - 0.195, tunnelEndZ, floorM);
     addBox(chamberSize, 0.45, chamberSize, chamberX, dungeonY + 6.1, tunnelEndZ, ceilingM);
     for (const side of [-1, 1]) {
       const wz = tunnelEndZ + side * chamberSize / 2;
@@ -3686,28 +3743,11 @@ export class World {
       addBox(0.6, 6, sideWallD, tunnelEndX, dungeonY + 3, wz, tunnelM);
       this._addCollider(tunnelEndX, wz, sideWallD / 2, dungeonY + 5.7, 0.45);
     }
-    const torchM = toonMat(0xff9f32, 0xff6a14, 0.85);
-    for (const [tx, tz] of [
-      [tunnelStartX + 6, z - 3.75], [tunnelStartX + 14, z + 3.75],
-      [tunnelStartX + 16.25, z + 7], [tunnelStartX + 27, tunnelEndZ - 3.75],
-      [tunnelStartX + 35, tunnelEndZ + 3.75],
-      [chamberX - 6, tunnelEndZ - 8.4], [chamberX + 6, tunnelEndZ - 8.4],
-      [chamberX - 6, tunnelEndZ + 8.4], [chamberX + 6, tunnelEndZ + 8.4],
-    ]) {
-      const flame = new THREE.Mesh(new THREE.ConeGeometry(0.28, 0.75, 7), torchM);
-      flame.position.set(tx, dungeonY + 2.7, tz);
-      tunnel.add(flame);
-    }
-    // Реальні точкові світла у залі — лише на явному «high», як лампи в будинках:
-    // смолоскипи вище світяться власним емісивним матеріалом і видні на всіх пресетах.
-    if (this.quality.lights) {
-      for (const lx of [chamberX - 5, chamberX + 5]) {
-        const light = new THREE.PointLight(0xff8a36, 1.25, 18, 2);
-        light.position.set(lx, dungeonY + 3.4, tunnelEndZ);
-        tunnel.add(light);
-      }
-    }
-    this.staticGroup.add(tunnel);
+    for(let i=undergroundWalls;i<this.colliders.length;i++)this.colliders[i].dungeon=true;
+    for(let i=undergroundCover;i<this.occluders.length;i++)this.occluders[i].dungeon=true;
+    bakeGroupMeshes(tunnel);
+    this.scene.add(tunnel);
+    tunnel.visible=false;
 
     const dungeonCollider = { x: dungeonX + 0.5, z, r: 3.3, top: dungeonSurfaceY + 5.5 };
     const floorHeightAt = (px, pz) => {
@@ -3718,8 +3758,8 @@ export class World {
         }
         return dungeonY;
       }
-      if (Math.abs(px - (tunnelStartX + 20)) <= 4.2 && pz >= z && pz <= tunnelEndZ) return dungeonY;
-      if (px >= tunnelStartX + 20 && px <= tunnelEndX && Math.abs(pz - tunnelEndZ) <= 4.2) return dungeonY;
+      if (Math.abs(px - (tunnelStartX + 20)) <= 4.2 && pz >= z-1.32 && pz <= tunnelEndZ) return dungeonY;
+      if (px >= tunnelStartX + 18.68 && px <= tunnelEndX && Math.abs(pz - tunnelEndZ) <= 4.2) return dungeonY;
       if (px >= tunnelEndX && px <= chamberEndX && Math.abs(pz - tunnelEndZ) <= chamberSize / 2) return dungeonY;
       return null;
     };
@@ -3755,6 +3795,7 @@ export class World {
       active: false, open: false,
     };
 
+    if(this.art)castle(this,this.castleDungeon);
     this._makeSign(x + 10, z + r + 6, t('ВЕЛИКИЙ ЗАМОК'), 0);
   }
 
@@ -3777,6 +3818,7 @@ export class World {
     if (!gate || gate.destroyed) return false;
     gate.destroyed = true;
     gate.group.removeFromParent();
+    disposeObject(gate.group);
     const ci = this.colliders.indexOf(gate.collider);
     if (ci >= 0) this.colliders.splice(ci, 1);
     const oi = this.occluders.indexOf(gate.occluder);
@@ -3789,8 +3831,11 @@ export class World {
     const dungeon = this.castleDungeon;
     if (!dungeon || dungeon.open) return false;
     dungeon.open = true;
+    if(dungeon.interior)dungeon.interior.disabled=false;
+    dungeon.tunnel.visible=true;
     dungeon.mouth.visible = false;
     dungeon.grate.removeFromParent();
+    disposeObject(dungeon.grate);
     const i = this.colliders.indexOf(dungeon.collider);
     if (i >= 0) this.colliders.splice(i, 1);
     this._buildGrid();
@@ -3824,37 +3869,57 @@ export class World {
     // вагони
     const carCols = [0x9c4a3e, 0x4a6da7, 0x5e7050];
     for (let i = 0; i < 3; i++) {
-      const cx = x - 16 + i * 12;
+      const detailed=this.scenery?.name==='railway';
+      const cx = x - 4 + (i-1)*(detailed?10.356:12);
       const cz = z + 9;
       const cy = this.groundH(cx, cz);
-      const car = new THREE.Mesh(new THREE.BoxGeometry(9, 3.0, 2.6), toonMat(carCols[i]));
-      car.position.set(cx, cy + 1.9, cz);
-      car.castShadow = true;
-      const carRoof = new THREE.Mesh(new THREE.BoxGeometry(9.3, 0.25, 2.9), toonMat(0x3a4252));
-      carRoof.position.set(cx, cy + 3.5, cz);
-      this.staticGroup.add(car, carRoof);
-      for (const wx of [-3, 3]) {
-        for (const wzz of [-1, 1]) {
-          const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.45, 0.25, 10), toonMat(0x2a3138));
-          wheel.rotation.x = Math.PI / 2;
-          wheel.position.set(cx + wx, cy + 0.45, cz + wzz * 1.1);
-          this.staticGroup.add(wheel);
+      if(detailed){
+        const loco=i===2;
+        this.scenery.place(this.scene,loco?'engine':'coach',cx,cy,cz);
+        if(loco){
+          this.engineStack={x:cx+2.988,z:cz,y0:cy+4.762};
+          this.floors.push(
+            {x:cx-3.102,z:cz,w:2.99,d:2.966,ry:0,top:cy+4.059},
+            {x:cx+.966,z:cz,w:5.151,d:1.817,ry:0,top:cy+3.46},
+            {x:cx+2.988,z:cz,w:1.051,d:1.051,ry:0,top:cy+4.735},
+            {x:cx-.568,z:cz,w:.819,d:.819,ry:0,top:cy+4.016});
+          for(const [dx,top] of [[-3,3.892],[-.65,3.285],[1.235,3.287],[3.17,3.285]])
+            this._addCollider(cx+dx,cz,1.52,cy+top,1.384);
+          this._addCollider(cx+2.988,cz,.51,cy+4.552,.47);
+          continue;
+        }
+      }else{
+        const car = new THREE.Mesh(new THREE.BoxGeometry(9, 3.0, 2.6), toonMat(carCols[i]));
+        car.position.set(cx, cy + 1.9, cz);
+        car.castShadow = true;
+        const carRoof = new THREE.Mesh(new THREE.BoxGeometry(9.3, 0.25, 2.9), toonMat(0x3a4252));
+        carRoof.position.set(cx, cy + 3.5, cz);
+        this.staticGroup.add(car, carRoof);
+        for (const wx of [-3, 3]) {
+          for (const wzz of [-1, 1]) {
+            const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.45, 0.25, 10), toonMat(0x2a3138));
+            wheel.rotation.x = Math.PI / 2;
+            wheel.position.set(cx + wx, cy + 0.45, cz + wzz * 1.1);
+            this.staticGroup.add(wheel);
+          }
         }
       }
-      this._addCollider(cx - 3, cz, 1.9, cy + 3.6, 1.6);
-      this._addCollider(cx, cz, 1.9, cy + 3.6, 1.6);
-      this._addCollider(cx + 3, cz, 1.9, cy + 3.6, 1.6);
-      // дах вагона — можна стояти
+      // Зазор більший за допуск collide (0,1 м). Інакше у момент
+      // приземлення дах виштовхує гравця з вагона назад до колії.
+      for (const dx of [-3,0,3]) this._addCollider(cx+dx,cz,1.9,cy+3.46,1.6);
       this.floors.push({ x: cx, z: cz, ry: 0, w: 9, d: 2.6, top: cy + 3.65 });
     }
-    // платформа з ліхтарем
-    const platM = toonMat(0x767e88);
-    for (let i = 0; i < 8; i++) {
-      const px = x - 7 + i * 2;
-      const plat = new THREE.Mesh(new THREE.BoxGeometry(2.05, 0.6, 3.5), platM);
-      plat.position.set(px, this.groundH(px, z + 5.2) + 0.3, z + 5.2);
-      this.staticGroup.add(plat);
+    // Край платформи починається за задньою стіною складу.
+    const ty=this.groundH(x,z+6);
+    for(let i=0;i<10;i++){
+      const tx=x-11+i*2;
+      const tile=new THREE.Mesh(new THREE.BoxGeometry(1.989,.239,2.369),toonMat(i%2?0xa9bbc9:0xbac7cd));
+      tile.position.set(tx,ty+.067,z+5.885);
+      const stripe=new THREE.Mesh(new THREE.BoxGeometry(1.982,.026,.13),toonMat(0xffbf43));
+      stripe.position.set(tx,ty+.193,z+6.795);
+      this.staticGroup.add(tile,stripe);
     }
+    this.floors.push({x:x-2,z:z+5.885,ry:0,w:20,d:2.37,top:ty+.187});
     // окремий пульт сюжетного рятувального поїзда — не радіовежа
     const px = x + 9, pz = z + 4.2;
     const py = this.groundH(px, pz);
@@ -3872,6 +3937,12 @@ export class World {
   startRescueTrain() {
     if (this.rescueTrainStarted) return false;
     this.rescueTrainStarted = true;
+    // Після ремонту паротяг набирає пару. Хмаринки з того самого
+    // пакета, що й дим міських коминів, окремого проходу немає.
+    if(this.engineStack&&this.smokeMesh){
+      for(let j=0;j<6;j++)this.smokePuffs.push({...this.engineStack,t:j*.54,dur:3.24,drift:.733});
+      this.smokeMesh.count=this.smokePuffs.length;
+    }
     if (this.trainControlScreen) this.trainControlScreen.material = toonMat(0x55ff88, 0x22ff66, 0.8);
     return true;
   }
@@ -3879,6 +3950,7 @@ export class World {
   // 🎄 ялинки з гірляндами
   _lmGarlands({ spots }) {
     const lightCols = [0xff5d73, 0xffd23f, 0x6dff9c, 0x6fc3ff];
+    const garlands = new THREE.Group();
     for (const [gx, gz] of spots) {
       const gy = this.groundH(gx, gz);
       const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.2, 1.2, 7), toonMat(0x7a5230));
@@ -3896,27 +3968,49 @@ export class World {
         const rr = 1.6 * (1 - t * 0.75);
         const bulb = new THREE.Mesh(
           new THREE.SphereGeometry(0.09, 6, 5),
-          new THREE.MeshToonMaterial({
-            color: lightCols[i % 4], emissive: lightCols[i % 4], emissiveIntensity: 1.2,
-            gradientMap: toonMat(0).gradientMap,
-          })
+          toonMat(lightCols[i % 4])
         );
         bulb.position.set(gx + Math.cos(a) * rr, gy + 1.3 + t * 3.6, gz + Math.sin(a) * rr);
-        this.scene.add(bulb);
+        garlands.add(bulb);
       }
       const star = new THREE.Mesh(new THREE.SphereGeometry(0.18, 6, 5), toonMat(0xffd23f, 0xffaa00, 1.4));
       star.position.set(gx, gy + 5.4, gz);
-      this.scene.add(star);
+      garlands.add(star);
       this._addCollider(gx, gz, 0.6, gy + 3, 0.4);
+    }
+    const bulbs = bakeGroupMeshes(garlands);
+    if (bulbs) {
+      bulbs.material = new THREE.MeshBasicMaterial({ vertexColors: true });
+      this.scene.add(garlands);
     }
   }
 
   // ---------- приколи: батути, бочки-позиції, секретний лут ----------
   _buildFun() {
     const fun = this.map.fun || {};
+    this.roofCaches = this.art ? roofCaches(this,fun.secretLoot||[]) : [];
     // батути
-    for (const jp of fun.jumpPads || []) {
+    for (const hint of fun.jumpPads || []) {
+      const cache = this.roofCaches[hint.cache];
+      const stairs=hint.terrace&&this.pyramids&&pyramidJump(this.pyramids[0],hint);
+      const goal=stairs?.target||(hint.ascent&&this.observation?.gallery);
+      // Радіус ярусу сталий. Змінюємо місце старту відносно моделі,
+      // навіть якщо всю карту зменшено до 500 м.
+      const launch = cache && rooftopLaunch(this,hint,cache);
+      const base=stairs?.pad||(goal?{x:goal.x,z:goal.z+5.715,power:hint.power}:hint);
+      const jp = this.art ? launch || jumpPosition(this,base) : base;
+      if (!jp) continue;
       const gy = this.groundH(jp.x, jp.z);
+      if(this.art){
+        if(goal){
+          const rise=Math.max(0,goal.y-gy);
+          const time=Math.max(Math.hypot(jp.x-goal.x,jp.z-goal.z)/5.5+.23,Math.sqrt((rise+1.6)/10.5));
+          jp.power=Math.max(jp.power,Math.ceil(time*10.5+(rise+1.57)/time));
+        }
+        const pad=trampoline(this,jp,gy,goal||cache);
+        this.jumpPads.push({x:jp.x,z:jp.z,y:gy,power:jp.power||14,cd:0,pad,cache,goal,linked:!!launch});
+        continue;
+      }
       const ring = new THREE.Mesh(new THREE.TorusGeometry(1.1, 0.22, 8, 18), toonMat(0xff8c42));
       ring.rotation.x = -Math.PI / 2;
       ring.position.set(jp.x, gy + 0.22, jp.z);
@@ -3929,10 +4023,11 @@ export class World {
       this.jumpPads.push({ x: jp.x, z: jp.z, y: gy, power: jp.power || 14, cd: 0, pad });
     }
     // секретний лут на дахах (dy — висота над тереном)
-    for (const sl of fun.secretLoot || []) {
-      const gy = this.groundH(sl.x, sl.z);
-      this.lootSpots.push({ x: sl.x, z: sl.z, y: gy + (sl.dy || 3.6), type: 'coins' });
-      this.lootSpots.push({ x: sl.x + 0.8, z: sl.z, y: gy + (sl.dy || 3.6), type: 'grenade' });
+    for (const sl of this.art?this.roofCaches:fun.secretLoot||[]) {
+      const y=sl.y??(this.groundH(sl.x,sl.z)+(sl.dy||3.6));
+      const next=this.art?this.floorAt(sl.x+.8,sl.z,Infinity):y;
+      this.lootSpots.push({ x:sl.x, z:sl.z, y, rooftop:!!this.art, type:'coins' });
+      this.lootSpots.push({ x:sl.x+.8, z:sl.z, y:Number.isFinite(next)?next:y, rooftop:!!this.art, type:'grenade' });
     }
   }
 
@@ -4020,30 +4115,111 @@ export class World {
   }
 
   // ---------- хлів із людьми (місія 1) ----------
+  // Оздоблення запікається в одну статичну геометрію разом із будинками.
+  // Візуальні деталі не змінюють генератор карти та колізії проходів.
+  _sunnyBarn(g, w, d, h) {
+    const z = -d / 2;
+    const beam = 0xffe6b2, oak = 0x834326, slate = 0x243346;
+    const panel = (x, y, depth, width, height, thickness, color) => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(width,height,thickness),toonMat(color));
+      m.position.set(x,y,z + depth);
+      g.add(m);
+      return m;
+    };
+    for (const dir of [-1,1]) {
+      for (let i=0;i<8;i++) {
+        const x = dir*(1.71 + i*.363);
+        panel(x,1.92,-.022,.343,3.22,.065,[0xe56842,0xc84831,0xd95636][i%3]);
+      }
+      for (const x of [1.59,4.38]) panel(x*dir,1.86,-.094,.18,3.42,.2,beam);
+      panel(dir*3.1,.42,-.082,2.7,.18,.124,oak);
+      panel(dir*3.1,1.88,-.096,1.31,1.35,.124,oak);
+      panel(dir*3.1,1.88,-.168,1.13,1.17,.06,slate);
+      panel(dir*3.1,1.88,-.211,.075,1.18,.06,beam);
+      panel(dir*3.1,1.88,-.211,1.15,.075,.06,beam);
+      panel(dir*3.1,1.16,-.16,1.58,.11,.39,beam);
+      panel(dir*1.94,2.38,-.275,.216,.33,.204,0xffc957);
+      for (const y of [2.18,2.58]) panel(dir*1.94,y,-.274,.293,.074,.263,slate);
+      panel(dir*1.94,2.70,-.167,.067,.20,.245,slate);
+      for (const depth of [0,d/2,d-.18]) panel(dir*(w*.5+.03),h*.51,depth,.16,h,.18,beam);
+    }
+    panel(0,h-.06,-.155,w+.36,.18,.37,oak);
+    panel(0,3.12,-.168,2.35,.31,.169,slate);
+    for(const dir of [-1,0,1]) {
+      panel(.64*dir,3.12,-.267,.186,.186,.04,0xffca4e).rotation.z = Math.PI*.25;
+    }
+  }
+
+  _sunnyPillar(block, w, h, i, ang) {
+    const pillar = new THREE.Group();
+    pillar.position.copy(block.position);
+    pillar.rotation.y = -ang - Math.PI / 2; // локальна +Z спрямована до арени
+    const put = (y, z, width, height, depth, color) => {
+      const stone = new THREE.Mesh(new THREE.BoxGeometry(width,height,depth), toonMat(color));
+      stone.position.set(0,y,z);
+      pillar.add(stone);
+      return stone;
+    };
+    const top = h*.5;
+    put(-top+.28,0,1.64,.52,w+.21,0x535475);
+    put(top-.14,0,1.62,.26,w+.28,0xbdb7ac);
+    if (i%2 === 0) {
+      // Стяги короля повторюють палітру його мантії та корони.
+      const rise = 3.25 + .75 * (i%4);
+      put(top+rise*.5,0,.117,rise,.117,0x613952);
+      put(top+rise,0,.37,.37,.37,0xf3be46).rotation.z = Math.PI/4;
+      put(top+rise-.48,0,1.82,.13,.13,0xffcf6a);
+      const bottom = top+.12, length = rise-.65;
+      put(bottom+length/2,.08,1.36,length,.08,0x6a284f);
+      put(bottom+.128,.12,1.39,.21,.091,0xf2bc4d);
+      put(bottom+length*.56,.141,.59,.59,.08,0xffc050).rotation.z = Math.PI/4;
+      put(bottom+length*.56,.191,.32,.32,.03,0x357284).rotation.z = Math.PI/4;
+    }
+    this.staticGroup.add(pillar);
+  }
+
   _buildBarn() {
     if (this.map.moon) return this._buildMoonRescueModule();
-    const { x, z } = this.layout.rescue;
-    const gy = this.groundH(x, z);
+    const extra=this.art?.id==='SWE'?Math.min(8.019,this.map.bound*.033):0;
+    const {x,z:front}=this.layout.rescue;
+    const z=front+extra*.5;
+    const gy=this.groundH(x,front);
     const g = new THREE.Group(); // динаміка — двері
     const gs = new THREE.Group(); // статика — стіни/дах
-    const W = 9, D = 7, H = 3.6;
-    const wallM = toonMat(0xc0463c);
-    const trimM = toonMat(0xf5efe0);
+    const W = 9, D = 7+extra, H = 3.6;
+    const local = this.map.art === 'UKR' ? null : this.art?.style;
+    const wallM = toonMat(local?.wall || 0xc0463c);
+    const trimM = toonMat(local?.wood || 0xf5efe0);
 
-    const walls = new THREE.Mesh(new THREE.BoxGeometry(W, H, D), wallM);
-    walls.position.y = H / 2;
+    // У старому хліві за відчиненими стулками лишалася глуха стіна.
+    // Ті самі розміри для фасаду, колайдерів та маршруту до порога.
+    const doorWidth = 3;
+    const wall = (width, height, depth, cx, cy, cz) => {
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(width, height, depth), wallM);
+      mesh.position.set(cx, cy, cz);
+      gs.add(mesh);
+    };
+    for (const side of [-1, 1]) {
+      wall(0.2, H, D, side * (W / 2 - 0.1), H / 2, 0);
+      wall((W - doorWidth) / 2, H, 0.2, side * (W + doorWidth) / 4, H / 2, -D / 2 + 0.1);
+    }
+    wall(W, H, 0.2, 0, H / 2, D / 2 - 0.1);
+    wall(doorWidth, H - 2.85, 0.2, 0, (H + 2.85) / 2, -D / 2 + 0.1);
     const roof = new THREE.Mesh(this._prismGeo(W + 1, 2.2, D + 1), toonMat(0x8a4b32));
     roof.position.y = H;
     const trim = new THREE.Mesh(new THREE.BoxGeometry(W + 0.15, 0.3, D + 0.15), trimM);
     trim.position.y = 0.15;
-    gs.add(walls, roof, trim);
+    gs.add(trim);
+    if (!local) gs.add(roof);
+    if (this.art) shelter(this,extra);
+    this.floors.push({ x, z, ry: 0, w: W, d: D, top: gy + 0.3 });
 
     // великі двостулкові двері на -Z
     this.barnDoors = [];
     for (const side of [-1, 1]) {
       const pivot = new THREE.Group();
       pivot.position.set(side * 1.5, 0, -D / 2 - 0.05);
-      const panel = new THREE.Mesh(new THREE.BoxGeometry(1.5, 2.6, 0.12), toonMat(0xa83a30));
+      const panel = new THREE.Mesh(new THREE.BoxGeometry(1.5, 2.6, 0.12), toonMat(local?.accent || 0xa83a30));
       panel.position.set(-side * 0.75, 1.4, 0);
       const cross1 = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.14, 0.14), trimM);
       cross1.position.copy(panel.position);
@@ -4051,12 +4227,27 @@ export class World {
       const cross2 = cross1.clone();
       cross2.rotation.z = -0.7;
       pivot.add(panel, cross1, cross2);
+      if (local) {
+        cross1.rotation.z = cross2.rotation.z = 0;
+        cross1.position.y = .53;
+        cross2.position.y = 2.32;
+        for (let k=0;k<4;k++) {
+          const strip = new THREE.Mesh(new THREE.BoxGeometry(.035,2.503,.062),trimM);
+          strip.position.set(-side*(.205+.362*k),1.414,-.053);
+          pivot.add(strip);
+        }
+        const knob = new THREE.Mesh(new THREE.SphereGeometry(.094,8,5),toonMat(local.trim));
+        knob.position.set(-side*1.315,1.228,-.119);
+        pivot.add(knob);
+      }
+      bakeGroupMeshes(pivot,{castShadow:true,receiveShadow:true});
       g.add(pivot);
       this.barnDoors.push({ pivot, side, open: 0 });
     }
     const lintel = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.25, 0.2), trimM);
     lintel.position.set(0, 2.85, -D / 2 - 0.05);
     gs.add(lintel);
+    if (this.map.landmarkParams?.sunflowerField) this._sunnyBarn(gs, W, D, H);
 
     // віконце на фронтоні
     const loft = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.8, 0.1), trimM);
@@ -4069,12 +4260,14 @@ export class World {
     this.staticGroup.add(gs);
     this.barnGroup = g;
     this.barnDoorCollider = { x, z: z - D / 2, r: 1.6 };
-    // стіни: три кола + двері
-    this._addCollider(x - 3, z, 3.0, gy + H, 3.0);
-    this._addCollider(x + 3, z, 3.0, gy + H, 3.0);
-    this._addCollider(x, z + 1.5, 3.0, gy + H, 3.0);
+    this.entrances.push({ x, z: z - D / 2, c: 1, s: 0, depth: D, half: W / 2, offset: 0, top: gy + H, barn: true });
+    this._addWallColliders(x, z, 0, -W / 2, -D / 2, W / 2, -D / 2, gy + H, W / 2, doorWidth + 0.5);
+    this._addWallColliders(x, z, 0, -W / 2, D / 2, W / 2, D / 2, gy + H);
+    for (const sx of [-W / 2, W / 2]) this._addWallColliders(x, z, 0, sx, -D / 2, sx, D / 2, gy + H);
     this.colliders.push(this.barnDoorCollider);
-    this.barnDoorDestructible = this._addDestructible(g, 'door', this.barnDoorCollider);
+    const closed = { ...this.barnDoorCollider, h: gy + 2.8 };
+    this.occluders.push(closed);
+    this.barnDoorDestructible = this._addDestructible(g, 'door', this.barnDoorCollider, closed);
     // багаття перед хлівом (декор)
     const fireG = new THREE.Group();
     const logM = toonMat(0x6b4226);
@@ -4085,8 +4278,8 @@ export class World {
       log.position.y = 0.1;
       fireG.add(log);
     }
-    fireG.position.set(x + 4, this.groundH(x + 4, z - 5), z - 5);
-    this.staticGroup.add(fireG);
+    fireG.position.set(x + 4, this.groundH(x + 4, front - 5), front - 5);
+    if (!this.art || ['UKR','POL','TUR'].includes(this.map.art)) this.staticGroup.add(fireG);
   }
 
   _buildMoonRescueModule() {
@@ -4172,14 +4365,18 @@ export class World {
     if (this.barnOpened) return;
     this.barnOpened = true;
     this.barnOpening = true;
+    this.art?.toggle('rescue',true);
     const i = this.colliders.indexOf(this.barnDoorCollider);
     if (i >= 0) this.colliders.splice(i, 1);
+    const cover = this.occluders.indexOf(this.barnDoorDestructible?.occluder);
+    if (cover >= 0) this.occluders.splice(cover, 1);
     this._buildGrid();
   }
 
   // ---------- радіовежа (місія 2) ----------
   _buildTower() {
     if (this.map.moon) return this._buildMoonOxygenRelay();
+    if (this.art && buildStation(this)) return;
     const { x, z } = this.layout.tower;
     const gy = this.groundH(x, z);
     const g = new THREE.Group(); // динаміка: тарілка, вогник, промінь, екран
@@ -4332,7 +4529,15 @@ export class World {
   }
 
   setTowerFixed() {
+    if (this.towerFixed) return;
     this.towerFixed = true;
+    if (this.art?.sites.has('tower')) {
+      this.art.toggle('tower', true);
+      this.art.toggle('fountain', true);
+      this.art.toggle('wall', true);
+      if(this.ridge)for(const t of this.ridge.towers)t.setActive(true);
+      return;
+    }
     if (this.moonOxygenRelay) {
       this.towerDish.rotation.z = Math.PI / 2;
       for (const indicator of this.oxygenIndicators) {
@@ -4360,41 +4565,45 @@ export class World {
     if (this.map.moon) return this._buildMoonLaunchStation();
     const { x, z } = this.layout.warehouse;
     const gy = this.groundH(x, z);
-    const g = new THREE.Group();
     const W = 16, D = 9, H = 5;
-    const wallM = toonMat(0x7d8aa0);
-    const walls = new THREE.Mesh(new THREE.BoxGeometry(W, H, D), wallM);
-    walls.position.y = H / 2;
-    walls.castShadow = true;
-    // ребра "гофри"
-    const ribM = toonMat(0x6b7a92);
-    for (let i = -3; i <= 3; i++) {
-      const rib = new THREE.Mesh(new THREE.BoxGeometry(0.3, H, 0.15), ribM);
-      rib.position.set(i * 2.2, H / 2, -D / 2 - 0.05);
-      g.add(rib);
+    if (this.art) {
+      store(this);
+    } else {
+      const g = new THREE.Group();
+      const wallM = toonMat(0x7d8aa0);
+      const walls = new THREE.Mesh(new THREE.BoxGeometry(W, H, D), wallM);
+      walls.position.y = H / 2;
+      walls.castShadow = true;
+      // ребра "гофри"
+      const ribM = toonMat(0x6b7a92);
+      for (let i = -3; i <= 3; i++) {
+        const rib = new THREE.Mesh(new THREE.BoxGeometry(0.3, H, 0.15), ribM);
+        rib.position.set(i * 2.2, H / 2, -D / 2 - 0.05);
+        g.add(rib);
+      }
+      const roof = new THREE.Mesh(this._prismGeo(W + 0.8, 1.6, D + 0.8), toonMat(0x55617a));
+      roof.position.y = H;
+      roof.castShadow = true;
+      // великі ворота зі смугами
+      const gate = new THREE.Mesh(new THREE.BoxGeometry(4.2, 3.6, 0.2), toonMat(0x55617a));
+      gate.position.set(0, 1.8, -D / 2 - 0.08);
+      const stripeM = toonMat(0xffd23f);
+      for (let i = 0; i < 3; i++) {
+        const st = new THREE.Mesh(new THREE.BoxGeometry(0.5, 3.6, 0.22), stripeM);
+        st.position.set(-1.5 + i * 1.5, 1.8, -D / 2 - 0.09);
+        st.rotation.z = 0;
+        g.add(st);
+      }
+      g.add(walls, roof, gate);
+      g.position.set(x, gy, z);
+      this.staticGroup.add(g);
+      // колайдери складу
+      this._addCollider(x - 5, z, 4.7, gy + H, 4.7);
+      this._addCollider(x, z, 4.7, gy + H, 4.7);
+      this._addCollider(x + 5, z, 4.7, gy + H, 4.7);
     }
-    const roof = new THREE.Mesh(this._prismGeo(W + 0.8, 1.6, D + 0.8), toonMat(0x55617a));
-    roof.position.y = H;
-    roof.castShadow = true;
-    // великі ворота зі смугами
-    const gate = new THREE.Mesh(new THREE.BoxGeometry(4.2, 3.6, 0.2), toonMat(0x55617a));
-    gate.position.set(0, 1.8, -D / 2 - 0.08);
-    const stripeM = toonMat(0xffd23f);
-    for (let i = 0; i < 3; i++) {
-      const st = new THREE.Mesh(new THREE.BoxGeometry(0.5, 3.6, 0.22), stripeM);
-      st.position.set(-1.5 + i * 1.5, 1.8, -D / 2 - 0.09);
-      st.rotation.z = 0;
-      g.add(st);
-    }
-    g.add(walls, roof, gate);
-    g.position.set(x, gy, z);
-    this.staticGroup.add(g);
-    // колайдери складу
-    this._addCollider(x - 5, z, 4.7, gy + H, 4.7);
-    this._addCollider(x, z, 4.7, gy + H, 4.7);
-    this._addCollider(x + 5, z, 4.7, gy + H, 4.7);
     // дах ангара — посадковий майданчик для батута (зі схилом)
-    this.floors.push({ x, z, ry: 0, w: W + 0.8, d: D + 0.8, top: gy + H, slope: 1.6 });
+    if (!this.art) this.floors.push({ x, z, ry: 0, w: W + 0.8, d: D + 0.8, top: gy + H, slope: 1.6 });
 
     // ящики навколо
     const crateM = toonMat(0xb08d57);
@@ -4408,7 +4617,8 @@ export class World {
     for (const c of cratePos) {
       const s = c[3] || c[2];
       const stacked = c.length === 4;
-      const crate = new THREE.Mesh(new THREE.BoxGeometry(s, s, s), this.rng.chance(0.5) ? crateM : crateM2);
+      const light=this.rng.chance(.5);
+      const crate=this.art?freight(this,s,light):new THREE.Mesh(new THREE.BoxGeometry(s,s,s),light?crateM:crateM2);
       crate.position.set(c[0], this.groundH(c[0], c[1]) + (stacked ? s * 1.5 : s / 2), c[1]);
       crate.rotation.y = this.rng.next() * 0.8;
       if (!stacked && barricades < 2) {
@@ -4425,21 +4635,25 @@ export class World {
 
     // військовий ящик зі зброєю (відкривається)
     const wg = new THREE.Group();
-    const boxM = toonMat(0x5e7050);
-    const crate = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.8, 1.0), boxM);
-    crate.position.y = 0.4;
-    crate.castShadow = true;
     const lid = new THREE.Group();
-    lid.position.set(0, 0.8, 0.5);
-    const lidMesh = new THREE.Mesh(new THREE.BoxGeometry(1.85, 0.18, 1.05), toonMat(0x4d5e40));
-    lidMesh.position.set(0, 0.09, -0.5);
-    lid.add(lidMesh);
-    const star = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 0.02, 5), toonMat(0xffd23f));
-    star.rotation.x = Math.PI / 2;
-    star.position.set(0, 0.19, -0.5);
-    lid.add(star);
-    wg.add(crate, lid);
-    const cx = x - 2, cz = z - 7.5;
+    if(this.art)chest(this,wg,lid);
+    else {
+      const boxM = toonMat(0x5e7050);
+      const crate = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.8, 1.0), boxM);
+      crate.position.y = 0.4;
+      crate.castShadow = true;
+      lid.position.set(0, 0.8, 0.5);
+      const lidMesh = new THREE.Mesh(new THREE.BoxGeometry(1.85, 0.18, 1.05), toonMat(0x4d5e40));
+      lidMesh.position.set(0, 0.09, -0.5);
+      lid.add(lidMesh);
+      const star = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 0.02, 5), toonMat(0xffd23f));
+      star.rotation.x = Math.PI / 2;
+      star.position.set(0, 0.19, -0.5);
+      lid.add(star);
+      wg.add(crate, lid);
+    }
+    const tomb = this.map.art==='EGY' && this.map.landmarkParams.pyramids;
+    const cx = tomb ? tomb.x - 3.74 : x - 2, cz = tomb ? tomb.z + 24.717 : z - 7.5;
     wg.position.set(cx, this.groundH(cx, cz), cz);
     this.scene.add(wg);
     this.weaponCrate = { group: wg, lid, open: 0, opening: false, x: cx, z: cz };
@@ -4515,12 +4729,15 @@ export class World {
   }
 
   openCrate() {
+    this.art?.toggle('warehouse',true);
     this.crateOpened = true;
     this.weaponCrate.opening = true;
   }
 
   // ---------- арена боса ----------
   _buildArena() {
+    if(this.forum)return;
+    if(this.court){countryCourt(this);return}
     const { x, z, r } = this.layout.arena;
     const gy0 = this.groundH(x, z);
     const stoneM = toonMat(0x8d949c);
@@ -4541,6 +4758,7 @@ export class World {
       const block = new THREE.Mesh(new THREE.BoxGeometry(w, h, 1.4), this.rng.chance(0.5) ? stoneM : stoneM2);
       block.position.set(bx, by + h / 2 - 0.2, bz);
       block.rotation.y = -ang + this.rng.range(-0.15, 0.15);
+      if (this.map.landmarkParams?.sunflowerField) this._sunnyPillar(block, w, h, i, -block.rotation.y);
       this.staticGroup.add(block);
       this._addCollider(bx, bz, Math.max(w, 1.4) * 0.62, by + h, Math.max(w, 1.4) * 0.55);
     }
@@ -4599,6 +4817,8 @@ export class World {
         g.add(puff);
       }
       g.position.set(this.rng.range(-350, 350), this.rng.range(65, 110), this.rng.range(-350, 350));
+      // Один буфер на всю рухому хмару, зі спільною нічною палітрою.
+      bakeGroupMeshes(g).material = cloudM;
       this.scene.add(g);
       this.clouds.push({ g, speed: this.rng.range(1.2, 2.8) });
     }
@@ -4730,7 +4950,14 @@ export class World {
   }
 
   // Розв'язання колізій: повертає скориговану позицію {x, z}
-  collide(x, z, r, y = -Infinity) {
+  // Явний поверх потрібен на сходах, де дві поверхні майже збігаються.
+  // Коли відома лише точка, розрізняємо поверхи за висотою та межами залу.
+  inTunnel(x,z,y) {
+    const d=this.castleDungeon;
+    return !!(d?.open && Number.isFinite(y) && y<d.surfaceY-.72 && d.floorHeightAt(x,z)!=null);
+  }
+
+  collide(x, z, r, y = -Infinity, underground = this.inTunnel(x,z,y)) {
     const CELL = 16;
     for (let iter = 0; iter < 2; iter++) {
       const cx = Math.floor(x / CELL), cz = Math.floor(z / CELL);
@@ -4739,10 +4966,23 @@ export class World {
           const list = this.grid.get(GKEY(cx + gx, cz + gz));
           if (!list) continue;
           for (const c of list) {
+            if (!!c.dungeon !== underground || (c.base!=null&&y<c.base)) continue;
             // над перешкодою (на даху/в стрибку) — колайдер не діє.
             // top undefined (напр. меблі) = суцільна висота: не пропускаємо (явно, без покладання на NaN-порівняння)
-            if (c.top != null && y > c.top + 0.1) continue;
+            if(c.ramp){
+              if(y>rampLevel(c.ramp,x,z)-.858)continue;
+            }else if(c.top!=null&&y>c.top+.1)continue;
             const dx = x - c.x, dz = z - c.z;
+            if(c.steps){
+              const span=ledge(c.steps,y);
+              if(!span)continue;
+              const edge=span+r,ax=Math.abs(dx),az=Math.abs(dz);
+              if(ax<edge&&az<edge){
+                if(ax>az)x=c.x+(dx<0?-edge:edge);
+                else z=c.z+(dz<0?-edge:edge);
+              }
+              continue;
+            }
             const minD = c.r + r;
             const d2 = dx * dx + dz * dz;
             if (d2 < minD * minD) {
@@ -4771,14 +5011,15 @@ export class World {
   }
 
   // Дистанція блокування пострілу (стіни/стовбури/терен). Infinity якщо вільно.
-  shotBlockDist(origin, dir, maxT) {
+  shotBlockDist(origin, dir, maxT, underground = this.inTunnel(origin.x,origin.z,origin.y)) {
     let best = Infinity;
     const p0 = this._sbP0, p1 = this._sbP1;
     for (const oc of this.occluders) {
+      if (!!oc.dungeon !== underground) continue;
       const dx = oc.x - origin.x, dz = oc.z - origin.z;
       const approx = Math.hypot(dx, dz);
       if (approx - oc.r > Math.min(maxT, best)) continue;
-      p0.set(oc.x, -2, oc.z);
+      p0.set(oc.x, underground ? this.castleDungeon.y-.3 : Math.min(-2,oc.h-9), oc.z);
       p1.set(oc.x, oc.h, oc.z);
       const res = closestRaySeg(origin, dir, p0, p1, this._raySegOut);
       if (res.dist < oc.r && res.t > 0.1 && res.t < Math.min(maxT, best)) best = res.t;
@@ -4790,7 +5031,7 @@ export class World {
       const x = origin.x + dir.x * t;
       const y = origin.y + dir.y * t;
       const z = origin.z + dir.z * t;
-      if (y < this.groundH(x, z) - 0.1) {
+      if (y < (underground ? this.dungeonGroundH(x,z) : this.groundH(x,z)) - 0.1) {
         if (t < best) best = t;
         break;
       }
@@ -4800,6 +5041,11 @@ export class World {
 
   update(dt, playerPos) {
     this.time += dt;
+    this.art?.update(dt, playerPos);
+    if(this.scenery&&playerPos)this.scenery.update(playerPos);
+    const crypt=this.castleDungeon;
+    if(crypt?.open&&playerPos)crypt.tunnel.visible=!crypt.interior||crypt.interior.group.visible;
+    if (this.waterMap) this.waterMap.offset.y = -this.time*.077%1;
     for (let i = this.destructibleShards.length - 1; i >= 0; i--) {
       const shards = this.destructibleShards[i];
       shards.ttl -= dt;
@@ -4848,7 +5094,10 @@ export class World {
       for (const d of this.barnDoors) {
         if (d.open < 1) {
           d.open = Math.min(1, d.open + dt * 1.2);
-          d.pivot.rotation.y = -d.side * d.open * 1.9;
+          const kind = this.art?.id;
+          if(kind==='JPN'||kind==='CHN')d.pivot.position.x=d.side*(1.5+1.528*d.open);
+          else if(kind==='DEU')d.pivot.position.y=d.open*2.661;
+          else d.pivot.rotation.y=-d.side*d.open*1.9;
           done = false;
         }
       }
@@ -4888,13 +5137,7 @@ export class World {
       }
     }
     // ⛲ фонтан на площі: струмінь-маківка пульсує вгору-вниз
-    if (this.fountain) {
-      this.fountain.t += dt;
-      const j = this.fountain.jet;
-      j.position.y = this.fountain.base + Math.abs(Math.sin(this.fountain.t * 3.2)) * 0.45;
-      const s = 0.85 + Math.sin(this.fountain.t * 4.0) * 0.18;
-      j.scale.set(s, 1.1 + (1 - s) * 1.5, s);
-    }
+
     // дим з димарів
     if (this.smokeMesh) {
       for (let i = 0; i < this.smokePuffs.length; i++) {
@@ -4933,15 +5176,7 @@ export class World {
         b.g.position.y = b.h + Math.sin(this.time * 0.3 + b.ph * 4) * 1.6;
       }
     }
-    if (this.balloon) {
-      this.balloon.ph += dt * 0.05;
-      const b = this.balloon;
-      b.g.position.set(
-        b.cx + Math.cos(b.ph) * 55,
-        40 + Math.sin(this.time * 0.4) * 2.5,
-        b.cz + Math.sin(b.ph) * 55
-      );
-    }
+
     if (playerPos) {
       this.followSun(playerPos.x, playerPos.z);
       if (this.snowMesh) this._updateSnowfall(dt, playerPos.x, playerPos.z);

@@ -1,8 +1,8 @@
 // Мобільний HUD: базовий і максимальний стани на типових viewport-ах.
-import { chromium } from 'playwright';
+import { browserLaunch } from './_browser.mjs';
 import { ensureWebServer } from './_server.mjs';
 const { base: BASE, close: closeServer } = await ensureWebServer();
-const browser = await chromium.launch({ args: ['--use-angle=swiftshader'] });
+const browser = await browserLaunch({ args: ['--use-angle=swiftshader'] });
 let fail = 0;
 const viewports = [['iphone', 844, 390], ['small', 740, 360], ['tablet', 1024, 768], ['big', 932, 430]];
 for (const stress of [false, true]) {

@@ -11,7 +11,7 @@
 // нічно-коректної бази (формула World.setNight), тож нічний реплей теж коректний.
 import * as THREE from 'three';
 import { t } from './i18n.js';
-import { RNG, damp, lerp } from './utils.js';
+import { RNG, damp, lerp, disposeObject } from './utils.js';
 
 const WARN_T = 4;      // телеграф перед бурею
 const STORM_T = 20;    // активна буря
@@ -209,6 +209,10 @@ export class Sandstorm {
     const eff = this.level && this.level.effects;
     if (eff && eff.coinMat) eff.coinMat.emissiveIntensity = 0.45;
     this._coinBoosted = false;
-    if (this._sand && this.level && this.level.scene) this.level.scene.remove(this._sand);
+    if (this._sand) {
+      this._sand.removeFromParent();
+      disposeObject(this._sand);
+      this._sand = null;
+    }
   }
 }

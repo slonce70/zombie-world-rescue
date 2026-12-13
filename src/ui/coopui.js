@@ -258,14 +258,18 @@ export class CoopUI {
     const s = this.session;
     const show = s.state === 'level' && !!s.room;
     el.style.display = show ? '' : 'none';
+    document.getElementById('hud').classList.toggle('has-room',show);
     if (show) {
       const n = s.roster.size;
-      // 📤 «поділитись» просто в бою — span[role=button] (вкладений button у клікабельний div невалідний).
-      // ≥40px тап-таргет; клік не пробиває на чип (див. делегований слухач нижче — data-share).
-      const share = `<span class="coop-room-share" role="button" tabindex="0" data-share="1" aria-label="${t('Поділитися посиланням на кімнату')}">📤</span>`;
-      el.innerHTML = t('🤝 Код:', {}) + ` <b>${this._esc(s.room)}</b> · ${n}/4${n > 1 ? ` · 🧟×${n}` : ''} ${share}`;
+      const label = this._esc(t('Пінг команді'));
+      const share = this._esc(t('Поділитися посиланням на кімнату'));
+      const code = this._esc(s.room);
+      // Сусідні кнопки мають окремі зони дотику та працюють із клавіатури.
+      el.innerHTML = `<button type="button" class="coop-room-ping" data-ping aria-label="${label} · ${code} · ${n}/4">
+        <span class="room-label">${t('🤝 Код:', {})}</span><b>${code}</b>
+        <span class="room-size">${n}/4${n > 1 ? ` · 🧟×${n}` : ''}</span></button>
+        <button type="button" class="coop-room-share" data-share="1" aria-label="${share}">📤</button>`;
     }
-    // тап по чипу = колесо пінгів; тап по 📤 = поділитись. Слухач навішуємо раз (делегуємо всередину).
     if (!this._chipPingWired) {
       this._chipPingWired = true;
       el.title = t('Пінг команді');
@@ -471,13 +475,19 @@ export class CoopUI {
 
   async _autoJoin(code, nick, from = null) {
     try {
-      saveNick(cleanNick(nick) || t('Гість'));
+      const clean = cleanNick(nick);
       // 🎁 хто покликав — тільки для hello цієї кімнати (session._reset її стирає)
       this.session.invitedBy = cleanNick(from) || null;
-      await this.session.join(code.toUpperCase(), nick);
+      await this.session.join(code.toUpperCase(), clean.length >= 2 ? clean : t('Гість'));
       this._openLobby();
       this._syncPolling();
-    } catch (e) { console.error('coopjoin failed', e); }
+    } catch (e) {
+      // Посилання-запрошення минає звичайний крок введення коду.
+      // У разі відмови показуємо ту саму причину й можливість повторити.
+      this._openCoop();
+      this.el.code.value = code.toUpperCase();
+      this._err(this._connErr(e));
+    }
   }
 
   _err(text) {

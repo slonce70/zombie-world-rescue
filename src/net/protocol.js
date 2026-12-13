@@ -2,7 +2,7 @@
 // Снапшоти (часті, ідемпотентні) їдуть масивами; події (рівно один раз) — списком кодів.
 
 // бампити РАЗОМ з APP_VERSION у main.js при зміні формату повідомлень
-export const PROTO_VERSION = 28; // v780: `from` у hello (хто покликав) і подія `ieg` (яйце за друга)
+export const PROTO_VERSION = 30; // Регіональні цілі, підтвердження дії та відновлення стану при вході
 
 // ⭐ зірка складності у мережі: ціле 1..5, будь-що інше → ★1.
 // Хост — єдине джерело: кладе своє значення у spec/welcome/cfg, гість лише читає.
@@ -40,12 +40,14 @@ export const PF = {
 
 // --- байт стану зомбі у снапшоті ---
 // нижні 3 біти — стан, далі прапорці
-const ZS = { WANDER: 0, CHASE: 1, ATTACK: 2, DEAD: 3, FLEE: 4 };
+const ZOMBIE_STATES = ['wander', 'chase', 'attack', 'dead', 'flee', 'stagger', 'recover', 'investigate'];
+const ZS = Object.fromEntries(ZOMBIE_STATES.map((name, i) => [name, i]));
 export const ZS_MASK = 7; // нижні 3 біти байта стану — власне стан (розпаковка гостя)
+export const zombieStateName = (flags) => ZOMBIE_STATES[flags & ZS_MASK];
 export const ZF = { MOVING: 8, CHARGING: 16, TELEGRAPH: 32, SLEEPING: 64, ENRAGED: 128 };
 
 export function packZombieState(z, moving) {
-  let b = ZS[z.state.toUpperCase()] ?? ZS.WANDER;
+  let b = ZS[z.state] ?? (z.state === 'approach' ? ZS.chase : ZS.wander);
   if (moving) b |= ZF.MOVING;
   if (z.charging > 0) b |= ZF.CHARGING;
   if (z.telegraph > 0) b |= ZF.TELEGRAPH;

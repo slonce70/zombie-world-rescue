@@ -100,20 +100,29 @@ export function closestRaySeg(o, d, p0, p1, out) {
   return { dist, t, u };
 }
 
-// Звільнення GPU-ресурсів об'єкта. Спільні кеші (userData.shared — toonMat,
-// gradientMap, запечені меші) НЕ чіпаємо: вони живуть на весь сеанс і
-// переюзані всіма. Дзеркалить teardown у main.js — інакше влучання ракети чи
-// вибух бочки диспозили б спільний матеріал → ривок GPU на телефоні.
+// Спільні кеші живуть весь сеанс. Кілька мешів одного рівня можуть мати
+// ту саму локальну геометрію чи текстуру — звільняємо її лише раз за обхід.
 export function disposeObject(root) {
+  const released = new Set();
+  function release(resource) {
+    if (!resource || resource.userData?.shared || released.has(resource)) return;
+    released.add(resource);
+    resource.dispose();
+  }
   root.traverse((o) => {
-    if (o.geometry && !(o.geometry.userData && o.geometry.userData.shared)) o.geometry.dispose();
+    // Усі Sprite у Three r160 ділять один вбудований прямокутник.
+    if (!o.isSprite) release(o.geometry);
     if (o.material) {
       (Array.isArray(o.material) ? o.material : [o.material]).forEach((m) => {
-        if (!m || (m.userData && m.userData.shared)) return;
-        if (m.map && !(m.map.userData && m.map.userData.shared)) m.map.dispose();
-        m.dispose();
+        if (!m || m.userData?.shared) return;
+        release(m.map);
+        release(m);
       });
     }
+    // Буфери матриць/кольорів, карти тіней та текстури кісток мають
+    // власний життєвий цикл, окремий від геометрії та матеріалу.
+    if (o.isInstancedMesh || o.isLight) release(o);
+    if (o.isSkinnedMesh) release(o.skeleton);
   });
 }
 

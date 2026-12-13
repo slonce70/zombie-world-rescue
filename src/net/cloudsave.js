@@ -161,6 +161,26 @@ export function progressLoss(save) {
   };
 }
 
+// Порівнюємо прогрес, ігноруючи службові поля, які могла вже оновити інша
+// відповідь сервера. У сховищі та запиті лишається повний сейв звичного формату.
+const progressSnapshot = (save) => JSON.stringify({ ...save, cloudTs: undefined, _cloudDirty: undefined });
+// У старій відповіді є лише ts. У новій ревізія rev і мітка ts збігаються.
+const revision = (row) => Number(row?.rev ?? row?.ts) || 0;
+const uploadBody = (game, baseRev = Number(game.save.cloudTs) || 0) =>
+  JSON.stringify({ cid: ensureCid(game), baseRev, data: JSON.stringify(game.save) });
+
+function readCopy(row, cid) {
+  try {
+    const save = JSON.parse(row.data);
+    if (!save || typeof save !== 'object' || Array.isArray(save)) return null;
+    save.cid = cid;
+    save.cloudTs = revision(row);
+    delete save._cloudDirty;
+    delete save._justImported;
+    return save;
+  } catch { return null; }
+}
+
 export class CloudSave {
   constructor(game) {
     this.game = game;
@@ -174,14 +194,21 @@ export class CloudSave {
     this.lastFailTs = 0;
     this.lastFailStatus = 0;
     this._timer = null;
+    this._writesStopped = false;
+    this.conflict = null;
+    this._resolving = false;
+    this._sync = null;
+    this._readState = 'pending';
+    this._legacyVault = false;
     // дебаунс 25с не встигає при швидкому закритті вкладки → флашимо стан при відході зі сторінки,
     // щоб остання нагорода не загубилась при переході телефон↔планшет
     if (typeof addEventListener === 'function') {
       const flush = () => {
-        if (!this.enabled) return;
+        if (!this.enabled || this._writesStopped || this._sync || this._readState !== 'ready') return;
+        if (!this.game.save._cloudDirty || this._legacyVault) return;
         clearTimeout(this._timer);
         try {
-          const body = JSON.stringify({ cid: ensureCid(this.game), data: JSON.stringify(this.game.save) });
+          const body = uploadBody(this.game);
           if (navigator.sendBeacon) navigator.sendBeacon(`${apiBase()}/save/put`, new Blob([body], { type: 'application/json' }));
           else this.push();
         } catch (e) { /* ignore */ }
@@ -191,51 +218,156 @@ export class CloudSave {
     }
   }
 
-  schedulePush() {
-    if (!this.enabled) return;
+  // Після прийняття сейва стара сторінка ще отримує pagehide, а після конфлікту
+  // панель прогресу викликає push(). До явного вибору обидві копії захищені.
+  _stopWrites() {
+    this._writesStopped = true;
     clearTimeout(this._timer);
-    this._timer = setTimeout(() => { this.push(); }, PUSH_DELAY_MS);
+    this._timer = null;
+  }
+
+  _clearConflict() {
+    this.conflict = null;
+    try { localStorage.removeItem(SAVE_CONFLICT_KEY); } catch { /* приватний режим */ }
+  }
+
+  _fail(status) {
+    this.lastFailTs = Date.now();
+    this.lastFailStatus = status;
+    return false;
+  }
+
+  _keepBoth(save) {
+    this._stopWrites();
+    this.conflict = { ts: save.cloudTs, save };
+    // У разі перезавантаження маємо знову запропонувати вибір, навіть якщо
+    // перший конфлікт виявлено під час ручного імпорту або відкриття панелі.
+    this.game.save._cloudDirty = true;
+    try {
+      localStorage.setItem(SAVE_KEY, JSON.stringify(this.game.save));
+      localStorage.setItem(SAVE_CONFLICT_KEY, JSON.stringify(this.conflict));
+    } catch { /* обидві копії доступні в пам'яті */ }
+    this._fail(409);
+    this.onConflict?.();
+    return false;
+  }
+
+  // Вибір стосується саме тієї пари копій, яку бачив гравець. Якщо інший
+  // пристрій встиг зіграти ще, показуємо нову пару й просимо вибрати повторно.
+  async resolveConflict(choice, expected) {
+    if (!expected || expected !== this.conflict || this._resolving) return false;
+    this._resolving = true;
+    try {
+      if (choice === 'local') return await this._put(expected.ts, expected);
+      if (choice !== 'cloud') return false;
+      const local = progressSnapshot(this.game.save);
+      const row = await this.pull();
+      if (expected !== this.conflict) return false;
+      const current = readCopy(row, this.game.save.cid);
+      if (!current) return this._fail(0);
+      if (current.cloudTs !== expected.ts || progressSnapshot(this.game.save) !== local) {
+        return this._keepBoth(current);
+      }
+      return this.adopt(JSON.stringify(current)) || this._fail(0);
+    } finally { this._resolving = false; }
+  }
+
+  schedulePush() {
+    if (!this.enabled || this._writesStopped) return;
+    clearTimeout(this._timer);
+    this._timer = setTimeout(() => {
+      if (this._readState === 'pending') this.bootSync();
+      else this.push();
+    }, PUSH_DELAY_MS);
   }
 
   async push() {
-    if (!this.enabled) return false;
+    if (!this.enabled || this._writesStopped) return false;
+    if (this._sync) return this._sync;
+    if (this._readState === 'failed') return this.bootSync();
+    return this._put();
+  }
+
+  // Штамп потрібен навіть для проміжного знімка, інакше при старті сплутаємо
+  // власний останній запис із прогресом від іншого пристрою.
+  _confirm(save, snapshot, ts, sentTs) {
+    if (ts && ts < save.cloudTs && sentTs !== save.cloudTs) return false;
+    this.lastOkTs = Date.now();
+    this.lastFailTs = 0;
+    this.lastFailStatus = 0;
+    this._readState = 'ready';
+    if (ts) {
+      if (progressSnapshot(save) === snapshot) {
+        clearTimeout(this._timer);
+        delete save._cloudDirty;
+      } else {
+        save._cloudDirty = true;
+        this.schedulePush();
+      }
+      save.cloudTs = ts;
+      try { localStorage.setItem(SAVE_KEY, JSON.stringify(save)); } catch (e) { /* ignore */ }
+    }
+    return true;
+  }
+
+  async _put(baseRev, resolving = null) {
+    const save = this.game.save;
+    const sentTs = save.cloudTs;
+    const obsolete = () => this.game.save !== save || (resolving ? this.conflict !== resolving : this._writesStopped);
     try {
+      const body = uploadBody(this.game, baseRev);
+      const snapshot = progressSnapshot(save);
+      // Тимчасова сумісність зі старим воркером: звірити ts ще раз до
+      // відправлення. Лише новий сервер перевіряє ревізію атомарно.
+      if (this._legacyVault && (baseRev === undefined || resolving)) {
+        const latest = await this.pull();
+        if (obsolete()) return false;
+        if (!latest) return this._fail(0);
+        if (revision(latest) !== (baseRev ?? (Number(sentTs) || 0))) {
+          const remote = readCopy(latest, save.cid);
+          if (!remote) return this._fail(0);
+          return this._keepBoth(remote);
+        }
+      }
       const res = await fetch(`${apiBase()}/save/put`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ cid: ensureCid(this.game), data: JSON.stringify(this.game.save) }),
+        body,
       });
-      if (res.ok) {
-        this.lastOkTs = Date.now();
-        this.lastFailTs = 0;
-        this.lastFailStatus = 0;
-        // запам'ятовуємо серверний ts цього сейва: bootSync порівнюватиме його з хмарним.
-        // ВАЖЛИВО: /save/put МАЄ повертати {ts} — без цього cloudTs залишається 0 і
-        // bootSync при наступному запуску може знову взяти хмарний сейв. Самолікується
-        // щойно сервер почне повертати ts (не критично, але рекомендована поведінка сервера).
-        const j = await res.json().catch(() => null);
-        if (j && j.ts) {
-          this.game.save.cloudTs = j.ts;
-          delete this.game.save._cloudDirty;
-          try { localStorage.setItem(SAVE_KEY, JSON.stringify(this.game.save)); } catch (e) { /* ignore */ }
+      const j = res.ok || res.status === 409 ? await res.json().catch(() => null) : null;
+      if (obsolete()) return false;
+      if (res.status === 409) {
+        const remote = readCopy(j, save.cid);
+        if (!remote) {
+          this._readState = 'failed';
+          return this._fail(0);
         }
-        return true;
+        // Маячок міг уже передати цей самий знімок. Запізнілий конфлікт
+        // старішого запиту теж не має скасовувати успішну синхронізацію.
+        if (!resolving && sentTs !== save.cloudTs && remote.cloudTs <= save.cloudTs) return false;
+        if (progressSnapshot(remote) !== snapshot) return this._keepBoth(remote);
+      } else if (!res.ok) return this._fail(res.status);
+      if (resolving) {
+        this._clearConflict();
+        this._writesStopped = false;
       }
-      this.lastFailTs = Date.now();
-      this.lastFailStatus = res.status || 0;
-    } catch (e) { /* офлайн — нічого страшного */ }
-    if (!this.lastFailTs) {
-      this.lastFailTs = Date.now();
-      this.lastFailStatus = 0;
+      return this._confirm(save, snapshot, revision(j), sentTs);
+    } catch {
+      return obsolete() ? false : this._fail(0);
     }
-    return false;
   }
 
   async pull() {
     try {
       const res = await fetch(`${apiBase()}/save/get?cid=${encodeURIComponent(ensureCid(this.game))}`);
+      if (res.status === 404) {
+        this._legacyVault = (await res.json().catch(() => null))?.rev !== 0;
+        return { data: null, ts: 0 };
+      }
       if (!res.ok) return null;
-      return await res.json(); // {data, ts}
+      const row = await res.json();
+      this._legacyVault = row.rev === undefined;
+      return row;
     } catch (e) {
       return null;
     }
@@ -265,28 +397,40 @@ export class CloudSave {
         body: JSON.stringify({ code }),
       });
       if (!res.ok) return null;
-      return await res.json();
+      const result = await res.json();
+      // Час у тілі сейва стосується попередньої синхронізації. Зі старим
+      // штампом перша міграція на новому пристрої спричинила б конфлікт.
+      if (revision(result) && result.data) {
+        const save = readCopy(result, result.cid);
+        if (!save) return null;
+        result.data = JSON.stringify(save);
+      }
+      return result;
     } catch (e) {
       return null;
     }
   }
 
   // прийняти чужий сейв (з коду або файлу) і перезапустити гру.
-  // opts.justImported — F25: файл-імпорт ставить прапорець, який наступний bootSync
-  // спожиє ОДИН раз: пропустить adopt-хмари і форсне push, щоб імпортований файл став
-  // найновішим у хмарі (інакше новіший хмарний ts тихо перезаписав би щойно імпортоване).
+  // Прапорець імпорту пропускає автоматичну заміну файлу хмарною копією.
+  // Якщо ревізії різні, сервер надасть обидві копії на вибір.
   adopt(rawJson, opts = {}) {
     try {
       const s = JSON.parse(rawJson);
-      if (!s || typeof s !== 'object') return false;
+      if (!s || typeof s !== 'object' || Array.isArray(s)) return false;
       // захист від випадкового імпорту порожнього/обрізаного файлу поверх реального прогресу
       if (!saveHasProgress(s) && saveHasProgress(this.game.save)) return false;
       if (opts.justImported) {
         s._justImported = true;
-        localStorage.setItem(SAVE_KEY, JSON.stringify(s));
+        s._cloudDirty = true;
       } else {
-        localStorage.setItem(SAVE_KEY, rawJson);
+        // Прапорець пристрою-відправника не описує стан копії, яку ми щойно прийняли.
+        delete s._cloudDirty;
+        delete s._justImported;
       }
+      localStorage.setItem(SAVE_KEY, JSON.stringify(s));
+      this._clearConflict();
+      this._stopWrites();
       location.reload();
       return true;
     } catch (e) {
@@ -294,49 +438,54 @@ export class CloudSave {
     }
   }
 
-  // на старті: узгоджуємо локальний і хмарний сейви БЕЗ втрати новішого прогресу.
-  // Правило: якщо хмара має прогрес, записаний ПІЗНІШЕ за наш останній пуш (cloud.ts > save.cloudTs),
-  // беремо хмару; інакше пушимо локальний. Так старий пристрій не затирає свіжий прогрес.
+  // На старті звіряємо ревізії. Новіша хмара може автоматично замінити
+  // порожній профіль або профіль без локальних змін після синхронізації.
   async bootSync() {
+    if (this._writesStopped) return false;
+    if (this._sync) return this._sync;
+    this._sync = this._syncAtBoot();
+    try { return await this._sync; }
+    finally { this._sync = null; }
+  }
+
+  async _syncAtBoot() {
     const local = this.game.save;
     // F25: щойно імпортований файл має стати найновішим у хмарі — пропускаємо adopt раз і пушимо.
     // Прапорець споживаємо навіть коли хмара вимкнена, щоб він не «залип» у localStorage.
     if (local._justImported) {
       delete local._justImported;
+      this._readState = 'ready';
       try { localStorage.setItem(SAVE_KEY, JSON.stringify(local)); } catch (e) { /* ignore */ }
-      if (this.enabled) this.push();
-      return;
+      return this.enabled && this._put();
     }
-    if (!this.enabled) return;
-    const localHas = saveHasProgress(local);
+    if (!this.enabled) return false;
+    const initial = progressSnapshot(local);
     const cloud = await this.pull();
-    let cloudObj = null;
-    if (cloud && cloud.data) { try { cloudObj = JSON.parse(cloud.data); } catch (e) { /* битий хмарний */ } }
+    if (this._writesStopped || this.game.save !== local) return false;
+    // 404 означає, що сейва ще немає. Якщо сервер недоступний, спершу
+    // повторимо звірку під час наступного push, і лише тоді щось запишемо.
+    if (!cloud) {
+      this._readState = 'failed';
+      this.lastFailTs = Date.now();
+      this.lastFailStatus = 0;
+      return false;
+    }
+    this._readState = 'ready';
+    const ts = revision(cloud);
+    const cloudObj = readCopy(cloud, local.cid);
+    if (cloud.data && !cloudObj) {
+      this._readState = 'failed';
+      return this._fail(0);
+    }
+    // sendBeacon не дає прочитати ts. Збіг на сервері підтверджує той самий
+    // знімок, а нагорода, отримана за час звірки, лишається в черзі.
+    if (ts && cloudObj && progressSnapshot(cloudObj) === initial) return this._confirm(local, initial, ts);
+    const localHas = saveHasProgress(local); // нагорода могла надійти, поки чекали
     const cloudHas = cloudObj && saveHasProgress(cloudObj);
-    if (!cloudHas) { if (localHas) this.push(); return; }   // у хмарі порожньо → пушимо своє
-    // При adopt штампуємо серверний ts щоб наступний bootSync не тягнув хмару знову
-    const adoptWithTs = (data) => {
-      try {
-        const s = JSON.parse(data);
-        s.cloudTs = Number(cloud.ts) || 0;
-        this.adopt(JSON.stringify(s));
-      } catch (e) { this.adopt(data); }
-    };
-    if (!localHas) { adoptWithTs(cloud.data); return; }      // локально порожньо → беремо хмару
-    // обидва мають прогрес: вирішує серверний час
-    if ((Number(cloud.ts) || 0) > (Number(local.cloudTs) || 0)) {
-      if (local._cloudDirty) {
-        try {
-          localStorage.setItem(SAVE_CONFLICT_KEY, JSON.stringify({
-            ts: Number(cloud.ts) || 0,
-            save: cloudObj,
-          }));
-        } catch (e) { /* ignore */ }
-        this.lastFailTs = Date.now();
-        this.lastFailStatus = 409;
-        return;
-      }
-      adoptWithTs(cloud.data); // хмара новіша за наш останній пуш
-    } else this.push();                                                    // ми не старіші → пушимо своє
+    if (!cloudHas) return localHas && this._put(ts);
+    if (localHas && ts === Number(local.cloudTs)) return this._put(ts);
+    if (localHas && (local._cloudDirty || !local.cloudTs || ts < local.cloudTs)) return this._keepBoth(cloudObj);
+    this._stopWrites();
+    return this.adopt(JSON.stringify(cloudObj));
   }
 }

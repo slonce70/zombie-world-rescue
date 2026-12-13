@@ -6,12 +6,12 @@
 // Адреса потім вписується у src/net/transport.js (DEFAULT_RELAY).
 import { cleanNickSrv, cleanCountrySrv } from './nick.mjs';
 import { cleanProfileSrv, safeInt } from './profile.mjs';
-import { routeBatch } from './route.mjs';
+import { routeBatch, freeGuestSlot, guestReservation, MAX_PLAYERS } from './route.mjs';
+import { compareSave, saveSnapshot } from './save-revision.mjs';
 import { sanitizeFrontMetric } from './frontmetrics.mjs';
 import { COMMUNITY_BODY_BYTES, COMMUNITY_PUBLISH_BODY_BYTES, Community } from './community.mjs';
 export { Community };
 
-const MAX_PLAYERS = 4;
 const MAX_WS_BYTES = 65536;   // ліміт одного ws-повідомлення (звичайна пачка — сотні байт)
 const MAX_BATCH_ITEMS = 128;  // ліміт елементів у пачці
 const MAX_BODY_BYTES = 4096;  // ліміт тіла POST для Ліги/Лобі
@@ -199,7 +199,7 @@ export class Room {
       // (impersonation), тож невалідний resume трактуємо як звичайне нове приєднання.
       // id===1 (хост) теж може resume — тим самим секретним ключем слота (видається при create):
       // тихий reconnect хоста повертає АВТОРИТЕТНИЙ слот 1 у межах грейсу (анти-перехоплення як у гостей).
-      if ((resume === 1 || resume >= 2) && resumeKey) {
+      if (resume >= 1 && resume <= MAX_PLAYERS && resumeKey) {
         const stored = await this.state.storage.get('key:' + resume);
         if (stored && resumeKey === stored) validResume = true;
       }
@@ -209,8 +209,11 @@ export class Room {
         id = resume;
       } else {
         if (peers.size >= MAX_PLAYERS) return this._rejectSocket('full');
-        id = (await this.state.storage.get('nextId')) || 2;
-        await this.state.storage.put('nextId', id + 1);
+        const next = (await this.state.storage.get('nextId')) || 2;
+        const reserved = (await this.state.storage.get('reserved')) || {};
+        id = freeGuestSlot(peers, next, reserved);
+        if (!id) return this._rejectSocket('full');
+        await this.state.storage.put('nextId', id === MAX_PLAYERS ? 2 : id + 1);
       }
     }
 
@@ -286,7 +289,7 @@ export class Room {
     }
   }
 
-  async webSocketClose(ws) {
+  async webSocketClose(ws, code, reason) {
     const att = ws.deserializeAttachment();
     if (!att) return;
     // 🔌 реконект (resume) міг уже прив'язати цей id до НОВОГО сокета — тоді запізніле закриття
@@ -299,10 +302,12 @@ export class Room {
     }
     const peers = this._peers();
     peers.delete(att.id);
-    // НЕ видаляємо 'key:'+id тут: інакше гонка «close побачили раніше за resume» лишає гостя
-    // без ключа → новий pid → екран завантаження + втрата позиції (dev-relay тримає ключ у
-    // room.keys так само). Ключі прибирає alarm()→deleteAll() при зникненні хоста.
-    // ponytail: за вічно-живого хоста ключі ростуть з nextId; для родинного коопу (≤4) це дрібниця.
+    if (att.id !== 1) {
+      const reserved = (await this.state.storage.get('reserved')) || {};
+      reserved[att.id] = guestReservation(code, reason);
+      await this.state.storage.put('reserved', reserved);
+      if (!reserved[att.id]) await this.state.storage.delete('key:' + att.id);
+    }
     for (const [, sock] of peers) this._safeSend(sock, JSON.stringify({ t: 'peer', id: att.id, on: false }));
     if (att.id === 1) {
       // хост зник: грейс ~30с на тихий reconnect (resume=1 у fetch() зніме цей alarm).
@@ -585,7 +590,10 @@ export class Lobby {
   }
 
   _prune(now) {
-    for (const [cid, p] of this.players) if (now - p.ts > LOBBY_TTL) this.players.delete(cid);
+    for (const [cid, p] of this.players) if (now - p.ts > LOBBY_TTL) {
+      this.players.delete(cid);
+      this.profiles.delete(cid);
+    }
     for (const [code, r] of this.rooms) if (now - r.ts > LOBBY_TTL) this.rooms.delete(code);
     // жорстка стеля: якщо після прибирання простроченого мапа все одно завелика
     // (флуд унікальними cid у межах TTL) — викидаємо найстаріші записи
@@ -775,9 +783,8 @@ export class SaveVault {
     if ((parseInt(request.headers.get('content-length'), 10) || 0) > SAVE_BODY_BYTES) {
       return this.json({ error: 'big' }, 413);
     }
-    const now = Date.now();
     try {
-      // зберегти прогрес: {cid, data: "<рядок JSON сейва>"}
+      // Зберегти прогрес, якщо ревізія профілю не змінилась після завантаження.
       if (url.pathname === '/save/put' && request.method === 'POST') {
         const ip = request.headers.get('CF-Connecting-IP') || 'x';
         if (!this._putAllowed(ip)) return this.json({ error: 'rate' }, 429);
@@ -787,25 +794,32 @@ export class SaveVault {
         const cid = this._cid(d.cid);
         const data = typeof d.data === 'string' ? d.data : '';
         if (!cid || !data || utf8Bytes(data) > SAVE_MAX_BYTES) return this.json({ error: 'bad' }, 400);
-        JSON.parse(data); // не-JSON не приймаємо (кине → catch → 400)
-        const last = this._lastPut.get(cid) || 0;
-        if (now - last < SAVE_PUT_COOLDOWN) return this.json({ error: 'slow' }, 429);
-        this._lastPut.set(cid, now);
-        if (this._lastPut.size > 5000) this._lastPut.clear();
-        this.sql.exec(
-          `INSERT INTO saves (cid, data, ts) VALUES (?, ?, ?)
-           ON CONFLICT (cid) DO UPDATE SET data = excluded.data, ts = excluded.ts`,
-          cid, data, now
-        );
-        return this.json({ ok: true, ts: now });
+        const now = Date.now();
+        const result = this.state.storage.transactionSync(() => {
+          const current = this.sql.exec('SELECT data, ts FROM saves WHERE cid = ?', cid).toArray()[0];
+          const write = compareSave(d, current, now, this._lastPut.get(cid), SAVE_PUT_COOLDOWN);
+          if (write.status === 200 && !write.unchanged) {
+            this.sql.exec(
+              `INSERT INTO saves (cid, data, ts) VALUES (?, ?, ?)
+               ON CONFLICT (cid) DO UPDATE SET data = excluded.data, ts = excluded.ts`,
+              cid, data, write.body.ts
+            );
+          }
+          return write;
+        });
+        if (result.status === 200 && !result.unchanged) {
+          this._lastPut.set(cid, now);
+          if (this._lastPut.size > 5000) this._lastPut.clear();
+        }
+        return this.json(result.body, result.status);
       }
       // забрати свій прогрес (новий пристрій із тим самим cid або відновлення)
       if (url.pathname === '/save/get') {
         const cid = this._cid(url.searchParams.get('cid'));
         if (!cid) return this.json({ error: 'bad' }, 400);
         const rows = this.sql.exec('SELECT data, ts FROM saves WHERE cid = ?', cid).toArray();
-        if (!rows.length) return this.json({ error: 'none' }, 404);
-        return this.json({ data: rows[0].data, ts: rows[0].ts });
+        if (!rows.length) return this.json({ error: 'none', rev: 0 }, 404);
+        return this.json(saveSnapshot(rows[0]));
       }
       // постійний код відновлення: {cid} → {code} (один на гравця, не згорає)
       if (url.pathname === '/save/link' && request.method === 'POST') {
@@ -826,7 +840,7 @@ export class SaveVault {
           if (!clash.length) code = candidate;
         }
         if (!code) return this.json({ error: 'busy' }, 503);
-        this.sql.exec('INSERT INTO links (code, cid, ts) VALUES (?, ?, ?)', code, cid, now);
+        this.sql.exec('INSERT INTO links (code, cid, ts) VALUES (?, ?, ?)', code, cid, Date.now());
         return this.json({ code });
       }
       // новий пристрій вводить код → отримує cid і сейв (код лишається дійсним)
@@ -843,7 +857,7 @@ export class SaveVault {
         const cid = rows[0].cid;
         const save = this.sql.exec('SELECT data, ts FROM saves WHERE cid = ?', cid).toArray();
         if (!save.length) return this.json({ error: 'none' }, 404);
-        return this.json({ cid, data: save[0].data, ts: save[0].ts });
+        return this.json({ cid, ...saveSnapshot(save[0]) });
       }
     } catch (e) {
       return this.json({ error: 'bad' }, 400);

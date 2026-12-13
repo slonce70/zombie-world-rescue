@@ -301,3 +301,19 @@ test('дошка дуелі належить cid: чужий пінг не пе�
   assert.equal(board.length, 2, 'чужий нік створює свій рядок, а не затирає чужий');
   assert.ok(board.some((e) => e.ms === 60_000), 'справжній результат Влада на місці');
 });
+
+test('після 40 с без зв’язку зникають і гравець, і картка профілю, а денний облік лишається', async () => {
+  const lobby = newLobby(newStore());
+  const res = await lobby.fetch(new Request('https://x/lobby/ping', {
+    method: 'POST',
+    body: JSON.stringify({ cid: CID, nick: 'Влад', profile: { title: '<b>Мандрівник</b>' } }),
+  }));
+  const { profiles: [player] } = await res.json();
+  assert.equal(player.title, 'Мандрівник');
+  assert.equal(lobby._view(player.ts + 40_000).profiles.length, 1);
+  const expired = lobby._view(player.ts + 40_001);
+  assert.equal(expired.online, 0);
+  assert.deepEqual(expired.players, []);
+  assert.deepEqual(expired.profiles, []);
+  assert.equal(expired.today, 1);
+});

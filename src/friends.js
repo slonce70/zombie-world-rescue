@@ -7,9 +7,10 @@
 // у save.friends = { cid: true } → SAVE_PROGRESS_KEYS; перф — клітка спавниться біля
 // далекого storySites-якоря (не арена боса), фрустум-калиться на старті рівня.
 import * as THREE from 'three';
+import {clearing,buildRefuge,openRefuge,escape} from './landscape/refuge.js';
 import { t, interactKey } from './i18n.js';
 import { CAMPAIGN_ORDER, COUNTRIES } from './countries.js';
-import { makeCivilian, setAnim, updateRig, disposeRigSkeleton } from './characters.js';
+import { makeCivilian, setAnim, updateRig } from './characters.js';
 import { disposeObject } from './utils.js';
 
 // Реєстр друзів: по одному на країну CAMPAIGN_ORDER (12; секретні LAB/LOST — без друга).
@@ -166,7 +167,7 @@ function cageSites(country) {
   const arena = sites.arena || (map.sites && map.sites.arena) || null;
   const ref = map.spawn || arena || { x: 0, z: 0 };
   return Object.keys(sites)
-    .filter((k) => k !== 'arena' && sites[k])
+    .filter((k) => k !== 'arena' && sites[k] && Number.isFinite(sites[k].x+sites[k].z))
     .map((k) => ({ x: sites[k].x, z: sites[k].z, r: sites[k].r || 8 }))
     .sort((a, b) => Math.hypot(b.x - ref.x, b.z - ref.z) - Math.hypot(a.x - ref.x, a.z - ref.z));
 }
@@ -188,6 +189,8 @@ export class HiddenRescue {
     this.rescued = false;
     this.freeT = 0;
     this.hintShown = false;
+    this.tracking=false;
+    this.seen=false;
     this.prompt = null;       // { text, hold, progress } — читає HUD як резерв
     this.group = null;
     this.rig = null;
@@ -208,68 +211,15 @@ export class HiddenRescue {
     const rng = level.rng;
     const ang = rng.range ? rng.range(0, Math.PI * 2) : Math.random() * Math.PI * 2;
     const off = 4 + (rng.range ? rng.range(0, 3) : Math.random() * 3);
-    // 🌊 друг у клітці під водою — саме те, що бачить дитина: у Туреччині
-    // найдальший якір (rescueShore) лежить у самому Босфорі, і клітка тонула
-    // в руслі. Обходимо коло кутами по 45°, а якщо весь круг мокрий — беремо
-    // наступний за дальністю якір. Кут і відступ уже витягнуті з rng, тож потік
-    // випадковості не зсувається для країн, де перше ж місце сухе.
-    // Прути стоять по колу R=1.35, тож міряємо і край клітки, а не лише центр.
-    const wet = (px, pz) => {
-      const w = level.world;
-      if (!w || !w.inWater) return false;
-      return [[0, 0], [1.4, 0], [-1.4, 0], [0, 1.4], [0, -1.4]]
-        .some(([dx, dz]) => w.inWater(px + dx, pz + dz));
-    };
-    let spot = null;
-    for (const site of sites) {
-      for (let i = 0; i < 8 && !spot; i++) {
-        const a = ang + i * (Math.PI / 4);
-        const px = site.x + Math.cos(a) * off;
-        const pz = site.z + Math.sin(a) * off;
-        if (!wet(px, pz)) spot = { x: px, z: pz };
-      }
-      if (spot) break;
-    }
-    // усе мокре (такої карти немає, але хай буде) — лишаємось на першому якорі
-    const x = spot ? spot.x : sites[0].x + Math.cos(ang) * off;
-    const z = spot ? spot.z : sites[0].z + Math.sin(ang) * off;
-    const y = level.world && level.world.groundH ? level.world.groundH(x, z) : 0;
-    this.cageX = x; this.cageZ = z; this.cageY = y;
-
-    // 🪵 дерев'яна клітка: усі прути — ОДИН InstancedMesh (1 draw call, перф-бюджет),
-    // плюс два обіди-кільця. Геометрія per-cage — звільниться з рівнем.
-    const group = new THREE.Group();
-    group.position.set(x, y, z);
-    const woodM = new THREE.MeshLambertMaterial({ color: 0x8a5a32 });
-    const woodDark = new THREE.MeshLambertMaterial({ color: 0x5f3d22 });
-    const barGeo = new THREE.BoxGeometry(0.12, 2.1, 0.12);
-    const R = 1.35;
-    const BARS = 10;
-    const bars = new THREE.InstancedMesh(barGeo, woodM, BARS);
-    const m4 = new THREE.Matrix4();
-    for (let i = 0; i < BARS; i++) {
-      const a = (i / BARS) * Math.PI * 2;
-      m4.makeTranslation(Math.cos(a) * R, 1.05, Math.sin(a) * R);
-      bars.setMatrixAt(i, m4);
-    }
-    bars.instanceMatrix.needsUpdate = true;
-    group.add(bars);
-    // верхнє і нижнє кільце-обід
-    const ringGeo = new THREE.TorusGeometry(R, 0.09, 6, 16);
-    const top = new THREE.Mesh(ringGeo, woodDark);
-    top.rotation.x = Math.PI / 2;
-    top.position.y = 2.05;
-    const bot = new THREE.Mesh(ringGeo, woodDark);
-    bot.rotation.x = Math.PI / 2;
-    bot.position.y = 0.1;
-    group.add(top, bot);
-    level.scene.add(group);
-    this.group = group;
-
+    const spot=clearing(level,sites,ang,off);
+    if(!spot)return;
+    const {x,y,z}=spot;
+    this.cageX=x;this.cageZ=z;this.cageY=y;
+    buildRefuge(this,spot);
     // 👤 друг у клітці (наляканий — 'cower')
-    const rig = makeCivilian(this.friend.kind || 'kid', rng);
-    rig.group.position.set(x, y, z);
-    rig.group.rotation.y = ang;
+    const rig = makeCivilian(this.friend.kind || 'kid',rng,this.cid);
+    rig.group.position.set(x,y+.231,z);
+    rig.group.rotation.y=spot.yaw+Math.PI;
     setAnim(rig, 'cower');
     level.scene.add(rig.group);
     this.rig = rig;
@@ -278,10 +228,8 @@ export class HiddenRescue {
     const nGuards = 3 + Math.floor((rng.f ? rng.f() : Math.random()) * 3); // 3..5
     const guardType = (level.country && level.country.extraZombie) || 'walker';
     for (let i = 0; i < nGuards; i++) {
-      const ga = (i / nGuards) * Math.PI * 2 + ang;
-      const gr = 3.2 + (rng.range ? rng.range(0, 2) : Math.random() * 2);
-      const gx = x + Math.cos(ga) * gr;
-      const gz = z + Math.sin(ga) * gr;
+      if(rng.range)rng.range(0,2); // та сама витрата потоку розміщення
+      const {x:gx,z:gz}=spot.ring[Math.round(5*i/nGuards)%5];
       const zt = i === 0 ? 'walker' : guardType;
       const zb = level.zombies.spawn(zt, gx, gz, { guard: true, anchor: { x, z, r: 12 } });
       if (zb) this.guards.push(zb);
@@ -296,10 +244,11 @@ export class HiddenRescue {
     if (this.state === 'rescued') {
       if (this._despawnT > 0) {
         this._despawnT -= dt;
-        // клітка «розкривається»: перекидається і тоне
-        if (this.group) {
-          this.group.rotation.z += dt * 1.6;
-          this.group.position.y -= dt * 0.6;
+        if(this.group&&this.rig){
+          const elapsed=1.6-this._despawnT;
+          escape(this,elapsed);
+          if(elapsed>.471&&elapsed<1.447){setAnim(this.rig,'walk');this.rig.anim.speed=2.79}
+          if(elapsed>=1.447)setAnim(this.rig,'cheer');
         }
         if (this._despawnT <= 0) this._finishDespawn();
       }
@@ -309,11 +258,12 @@ export class HiddenRescue {
     const p = this.level.player.pos;
     const dist = Math.hypot(p.x - this.cageX, p.z - this.cageZ);
     const guardsAlive = this._guardsAliveNear();
+    if(dist<17&&Math.abs(p.y-this.cageY)<5)this.seen=true;
 
     // 👀 одноразова підказка: коли всі основні місії зроблено, а друга ще не звільнено
     if (!this.hintShown && this.level.missions && this.level.missions.bossUnlocked) {
       this.hintShown = true;
-      if (this.game.hud) this.game.hud.toast(t('👀 Десь тут ще схований друг — шукай клітку!'));
+      if (this.game.hud) this.game.hud.toast(t('🤝 {name} чекає на порятунок. Відкрий карту, щоб прокласти шлях.',{name:this.friend.name()}));
       if (this.level.effects && this.level.effects.makeBeam && !this.beam) {
         this.beam = this.level.effects.makeBeam(this.cageX, this.cageZ, 0x4cff7a, '🤝');
       }
@@ -347,6 +297,14 @@ export class HiddenRescue {
     }
   }
 
+  get onMap(){
+    return this.active&&!this.rescued&&(this.seen||this.hintShown)&&!this.level.missions.bossStarted;
+  }
+
+  get marker(){
+    return {x:this.cageX,z:this.cageZ,icon:'🤝',color:'#ffe883'};
+  }
+
   // сторожі саме цієї клітки в радіусі — щоб чужі зомбі поблизу не блокували звільнення
   _guardsAliveNear() {
     return this.guards.some((z) => z && z.state !== 'dead' && !z.gone
@@ -357,6 +315,8 @@ export class HiddenRescue {
     if (this.rescued) return;
     this.rescued = true;
     this.state = 'rescued';
+    openRefuge(this);
+    this.tracking=false;
     this.prompt = null;
     const save = this.game.save;
     if (!save.friends || typeof save.friends !== 'object') save.friends = {};
@@ -387,19 +347,15 @@ export class HiddenRescue {
 
   _finishDespawn() {
     if (this.game.hud) this.game.hud.toast(t('🏕️ {name} побіг у табір!', { name: this.friend.name() }));
-    if (this.rig && this.rig.group && this.level.scene) this.level.scene.remove(this.rig.group);
-    if (this.rig) disposeRigSkeleton(this.rig);
-    this._disposeCage();
-    this.rig = null;
-    this.group = null;
+    this.dispose();
     this.active = false;
     this._despawnT = -1;
   }
 
-  // 🧹 v294: клітка тримає per-instance гео/матеріали (BoxGeometry прути в InstancedMesh + два
-  // TorusGeometry обіди + 2 Lambert) — endLevel викликає dispose() ДО обходу сцени, тож інакше
-  // до них не дійде. Звільняємо тут за домашнім патерном (disposeObject береже userData.shared).
+  // Дві стулки й рама мають окрему геометрію та спільний матеріал.
   _disposeCage() {
+    openRefuge(this);
+    this.gates=null;
     if (!this.group) return;
     if (this.level && this.level.scene) this.level.scene.remove(this.group);
     disposeObject(this.group);
@@ -407,8 +363,11 @@ export class HiddenRescue {
 
   dispose() {
     this.prompt = null;
-    if (this.rig && this.rig.group && this.level && this.level.scene) this.level.scene.remove(this.rig.group);
-    if (this.rig) disposeRigSkeleton(this.rig);
+    if (this.rig) {
+      this.rig.group.removeFromParent();
+      // makeCivilian запікає власну геометрію кожної частини тіла.
+      disposeObject(this.rig.group);
+    }
     this._disposeCage();
     if (this.beam) { this.beam.remove(); this.beam = null; }
     this.rig = null; this.group = null; this.guards = [];

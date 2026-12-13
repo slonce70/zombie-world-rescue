@@ -3,6 +3,7 @@ import { RNG } from '../utils.js';
 import { t } from '../i18n.js';
 import { getCountryStory } from './countryStories.js';
 import { removeStoryNpc, spawnStoryNpc, updateStoryNpc } from './npcs.js';
+import { SunnyStory } from './sunny.js';
 
 const LEGACY_UKR_MISSION_ALIASES = {
   'ukr-rescue': 'rescue',
@@ -79,6 +80,8 @@ export const STORY_DELEGATE_MATCHES = {
 // (хлів/вежа/склад), тож можуть стояти у будь-якому слоті без шкоди для геймплею.
 // Детермінізм за (seed, runIndex) → у коопі хост і гість будують той самий набір.
 export function storyMissionSet(countryId, seed, runIndex) {
+  // Індекс кожної цілі має збігатися з її індексом у стані кімнати і на повторі.
+  if (countryId === 'UKR') return ['rescue', 'repair', 'defense', 'rebuild'];
   const set = rollMissionSet(countryId, seed, runIndex).slice();
   const story = getCountryStory(countryId);
   if (!story) return set;
@@ -160,7 +163,7 @@ export class StoryMissions {
       slotIndex: i,
       state: i === 0 ? 'active' : 'locked',
     }));
-    this.replayNightRaid = !!(
+    this.replayNightRaid = level.runIndex !== undefined ? level.runIndex > 0 : !!(
       this.story
       && level.game
       && level.game.save
@@ -171,7 +174,7 @@ export class StoryMissions {
     // 📖 інтро глави: банер з назвою і реплікою НПС показуємо трохи згодом,
     // коли HUD уже живий (перший кадр рівня — ще завантаження)
     this._introShown = false;
-    this._introT = 1.1;
+    this._introT = 2.55;
     this._activeId = this.objectives[0] ? this.objectives[0].id : null;
     // 📖 набір місій-делегатів гарантовано містить preferred[0] кожної сюжетної цілі
     // (той самий runIndex, що й обчислює DynamicMissions → у коопі збіг хост/гість)
@@ -179,6 +182,17 @@ export class StoryMissions {
       ? level.runIndex
       : (level.game.save.missionRuns && level.game.save.missionRuns[level.countryId]) || 0;
     this.delegate = new DynamicMissions(level, storyMissionSet(level.countryId, level.country.seed, runIndex));
+    for (const obj of this.objectives) {
+      const m = this._delegateMissionForObjective(obj);
+      if (!m || typeof obj.title !== 'function') continue;
+      m.chapterTitle = obj.title();
+      if (m.type === 'rescue') m.title = m.chapterTitle;
+    }
+    if (level.countryId === 'UKR') {
+      this.sunny = new SunnyStory(this);
+      this.delegate.sunny = this.sunny;
+      this.delegate.prepareVillage();
+    }
     this._syncDelegateLocks();
     this.npcState = spawnStoryNpc(
       level,
@@ -235,18 +249,31 @@ export class StoryMissions {
         const mission = this.delegate.get('castle');
         const target = mission && this.delegate._castleTarget(mission);
         if (target) mk.push({
-          x: target.x, z: target.z, color: '#ff9e63',
+          x:target.x,z:target.z,color:'#ff9e63',primary:true,
+          inside:['dungeon','rescue'].includes(mission.phase)?'vault':undefined,
           icon: mission.phase === 'rescue' ? '🆘' : mission.phase === 'dungeon' ? '🧙' : '🏰',
         });
       } else {
         const mission = this._delegateMissionForObjective(active);
         const next = mission && this.delegate._beamTarget(mission);
-        const targets = mission && mission.points
+        const targets = mission && mission.points && mission.type !== 'rebuild'
           ? mission.points.filter((point) => !point.done)
           : next ? [next] : this._objectiveTargets(active);
         for (const site of targets) {
-          mk.push({ x: site.x, z: site.z, color: '#4cff7a', icon: active.icon });
+          const marker={x:site.x,z:site.z,color:'#4cff7a',icon:active.icon,primary:true};
+          if(site.inside){marker.inside=site.inside;marker.deck=site.deck}
+          if(site.onWall){
+            marker.icon='🏮';marker.y=site.y;marker.onWall=true;marker.ridgeIndex=site.ridgeIndex;
+          }
+          if(mission?.type==='shiprescue'){
+            marker.berth=site!==mission.boards;
+            marker.vehicle=mission.phase==='sailing'||mission.phase==='returning';
+          }
+          if(mission?.flight?.riding)marker.vehicle=true;
+          mk.push(marker);
         }
+        const other=mission?.challenge?.alternate;
+        if(other)mk.push({x:other.x,z:other.z,color:'#ffe285',icon:other.onWall?'🏮':'🔥'});
       }
     }
     for (const marker of this.delegate.getMarkers(this._extraDelegateMissions())) {
@@ -254,7 +281,7 @@ export class StoryMissions {
     }
     if (this.bossUnlocked && !this.bossStarted) {
       const arena = this._site('arena') || (this.level.world && this.level.world.layout && this.level.world.layout.arena);
-      if (arena) mk.push({ x: arena.x, z: arena.z, color: '#ff44aa', icon: '👑' });
+      if (arena) mk.unshift({ x: arena.x, z: arena.z, color: '#ff44aa', icon: '👑', primary:true });
     }
     return mk;
   }
@@ -263,6 +290,7 @@ export class StoryMissions {
     updateStoryNpc(this.npcState, dt);
     this.delegate.update(dt, input, allowControl);
     this._syncObjectiveStates();
+    this.sunny?.update(dt);
     if (!this._introShown) {
       this._introT -= dt;
       if (this._introT <= 0) { this._introShown = true; this._showIntro(); }
@@ -283,7 +311,7 @@ export class StoryMissions {
     }
     const game = this.level.game;
     if (game && game.hud && typeof game.hud.banner === 'function') {
-      game.hud.banner(`📖 ${title}`, name && intro ? `${name}: ${intro}` : intro, 6, { prio: 1 }); // v300: інтро глави перебиває банер країни (як до черги)
+      game.hud.banner(`📖 ${title}`, name && intro ? `${name}: ${intro}` : intro, 5, { prio: 1, chapter:true }); // v300: інтро глави перебиває банер країни (як до черги)
     } else {
       this.level.bus.emit('toast', `📖 ${title}`);
     }
@@ -293,6 +321,7 @@ export class StoryMissions {
   }
 
   _completeObjective(id) {
+    if (this.level.mirror) return;
     const obj = this._objectiveForId(id);
     if (!obj) {
       this.delegate._complete(this._toLegacyMissionId(id));
@@ -349,6 +378,7 @@ export class StoryMissions {
   }
 
   dispose() {
+    this.sunny?.stop();
     removeStoryNpc(this.level, this.npcState);
     this.npcState = null;
     if (this.delegate.dispose) this.delegate.dispose();
@@ -461,6 +491,30 @@ export class StoryMissions {
   }
 
   _objectiveTitle(obj) {
+    if(obj.state==='active'&&this.delegate){
+      const m=this._delegateMissionForObjective(obj);
+      if(m?.entrance?.engaged&&!m.opened)return m.entrance.title;
+      if(m?.finale)return m.finale.title;
+      if(m?.rugs&&m.found===3)return m.title;
+      if(m?.panels)return t('Конвеєри {n}/3 · Казарма {hp} HP',{n:m.switches||0,hp:Math.ceil(m.hp)});
+      if(m?.type==='bases')return t('Зупини преси · {n}/3',{n:m.cleared});
+    }
+    if (obj.id==='egy-ambush'&&obj.state==='active'&&this.delegate) {
+      const current=this.delegate.get('clear');
+      if(current?.ambush)return this.delegate.crateReady?t('Візьми скарб біля гробниці'):current.title;
+    }
+    if (obj.state === 'active' && obj.kind === 'hold' && this.delegate) {
+      const relay = this._delegateMissionForObjective(obj)?.challenge;
+      if (relay) return relay.title;
+    }
+    if (obj.state === 'active' && this.sunny) {
+      const m = this._delegateMissionForObjective(obj);
+      if (obj.id === 'ukr-signal' && this.civilians.length) {
+        return t('Віднови сигнал · На площі {n}/3', { n: this.sunny.safe });
+      }
+      if (obj.id === 'ukr-defense' && m.started) return t('Оборони площу · {n} с', { n: Math.ceil(m.timer) });
+      if (obj.id === 'ukr-rebuild' && m.phase !== 'tools') return m.title;
+    }
     if ((obj.id === 'pol-castle' || obj.id === 'deu-barracks' || obj.id === 'tur-rescue-ship' || obj.id === 'esp-manor' || obj.id === 'moon-station') && this.delegate) {
       const type = obj.id === 'pol-castle' ? 'castle' : obj.id === 'deu-barracks' ? 'barracks' : obj.id === 'tur-rescue-ship' ? 'shiprescue' : obj.id === 'moon-station' ? 'stationrepair' : 'manor';
       const mission = this.delegate.get(type);
@@ -544,12 +598,12 @@ export class StoryMissions {
   _syncObjectiveStates() {
     for (const obj of this.objectives) {
       const mission = this._delegateMissionForObjective(obj);
-      if (obj.state === 'active' && mission && mission.state === 'done') {
+      if ((obj.state === 'active' || this.level.mirror) && mission && mission.state === 'done') {
         obj.state = 'done';
       }
     }
     this._advanceObjectiveState();
-    if (this.objectives.every((o) => o.state === 'done')) this._unlockBoss();
+    if (!this.level.mirror && this.objectives.every((o) => o.state === 'done')) this._unlockBoss();
   }
 
   _syncDelegateLocks() {
@@ -557,7 +611,21 @@ export class StoryMissions {
     for (const obj of this.objectives) {
       const mission = this._delegateMissionForObjective(obj);
       if (!mission || mission.state === 'done') continue;
+      const before = mission.state;
       mission.state = obj.state === 'active' ? 'active' : 'locked';
+      if(mission.state!==before){
+        mission.entrance?.refresh();
+        mission.challenge?.refresh();
+        mission.finale?.refresh();
+      }
+      if (mission.zone?.ring) mission.zone.ring.visible = mission.state === 'active';
+      if (this.sunny && mission.type === 'rebuild') {
+        for (const tool of mission.tools) tool.mesh.visible = mission.state === 'active' && !tool.taken;
+        for (const point of mission.points) point.mesh.visible = mission.state === 'active' && !point.done;
+      }
+      // Закриті етапи ще не доступні на мапі. Стовп світла теж має
+      // з'являтися лише після відкриття відповідного етапу.
+      if (mission.beam?.group) mission.beam.group.visible = mission.state === 'active';
     }
   }
 }

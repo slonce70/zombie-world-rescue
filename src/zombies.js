@@ -1,11 +1,12 @@
 // Зомбі: AI (блукання/охорона/погоня/атака/смерть), орди, бос
 import * as THREE from 'three';
+import {patrolRoutes, freePost} from './landscape/patrols.js';
 import { SQUAD_LURE_RADIUS } from './squad.js';
 import { makeZombie, makeBoss, makeShieldMesh, makeBurnFx, makeEliteAura, makeIconSprite, updateRig, setAnim, toonMat, disposeRigSkeleton } from './characters.js';
 
 import { clamp, damp, dampAngle, closestRaySeg, RNG, disposeObject } from './utils.js';
 import { t } from './i18n.js';
-import { ZS_MASK, ZF } from './net/protocol.js';
+import { ZS_MASK, ZF, zombieStateName } from './net/protocol.js';
 
 const TYPE_STATS = {
   walker: { hp: 70, speed: 1.7, chaseSpeed: 3.4, aggro: 20, dmg: 10, attackR: 1.8, coins: 5, pitch: 1.0 },
@@ -101,6 +102,20 @@ const ELITE_INFO = {
 };
 const WEEKLY_ELITE_SOURCE_TYPES = new Set(['walker', 'runner', 'headphones', 'boxer', 'mummy', 'imp']);
 const HEAVY_TYPES = new Set(['tank', 'stone', 'moonbrute', 'ironclad', 'robot']);
+const TANK_WINDUP = 0.65;
+const STEER_STOP = 0.4;
+
+// Та сама поза підготовки на хості та в гостя. Підошви лишаються на землі.
+function tankWindup(rig, dt) {
+  setAnim(rig, 'idle');
+  updateRig(rig, dt);
+  rig.parts.armL.rotation.set(2.62, 0, 0.36);
+  rig.parts.armR.rotation.set(2.62, 0, -0.36);
+  rig.parts.head.rotation.x = -0.16;
+  rig.body.rotation.x = 0.12;
+  rig.body.position.y = 0;
+  rig.body.scale.set(1.05, 0.92, 1.05);
+}
 
 // 🦁 Бестіарій-колекція (R2-5.3): усі звичайні типи зомбі з TYPE_STATS (включно з 'boss' —
 // його вбивають у кінці кожної глави, тож ціль «усі види» лишається реально досяжною).
@@ -246,8 +261,13 @@ export class Zombies {
     const castleKnight = finalType === 'gladiator' && opts.castleKnight === true;
     const castleArcher = finalType === 'archer' && opts.castleArcher === true;
     if (castleKnight) Object.assign(stats, { hp: 150, chestHp: 500, helmetHp: 250 });
-    const rig = finalType === 'boss' ? makeBoss(bossStyle) : makeZombie(finalType, vrng, castleKnight ? 'castleKnight' : '');
-    const y = opts.zone === 'castle-dungeon' ? this.world.dungeonGroundH(x, z) : this.world.groundH(x, z);
+    const rig = finalType === 'boss'
+      ? makeBoss(bossStyle, this.level.country?.boss?.style === bossStyle ? this.level.countryActor : null)
+      : makeZombie(finalType, vrng, castleKnight ? 'castleKnight' : '', this.level.regionalActor);
+    if(this.world.art&&opts.patrol&&!opts.mirror){
+      ({x,z}=freePost(this.world,x,z,rig.radius,this.list,nid));
+    }
+    const y = opts.zone === 'castle-dungeon' ? this.world.dungeonGroundH(x, z) : this.world.walkH(x, z);
     rig.group.position.set(x, y, z);
     rig.group.rotation.y = this.rng.next() * 6.28;
     this.scene.add(rig.group);
@@ -266,6 +286,7 @@ export class Zombies {
       state: opts.horde ? 'chase' : 'wander',
       anchor: opts.anchor || { x, z, r: 10 },
       guard: !!opts.guard,
+      post: opts.guard?{x,z,y}:null,
       zone: opts.zone || null,
       horde: !!opts.horde,
       castleKnight,
@@ -439,7 +460,8 @@ export class Zombies {
   populate() {
     const density = (this.level.country && this.level.country.map && this.level.country.map.zombieDensity) || 1;
     // блукаючі групи
-    const groups = [
+    const routes=this.world.art&&patrolRoutes(this.world);
+    const groups = routes || [
       [-40, 60, 3], [60, -40, 3], [-80, 12, 3], [28, 84, 3],
       [-52, -112, 3], [150, -20, 3],
     ];
@@ -466,7 +488,7 @@ export class Zombies {
         else if (this.rng.chance(0.08)) type = 'headphones';
         else if (this.rng.chance(0.07)) type = 'boxer';
         this.spawn(type, gx + Math.cos(a) * r, gz + Math.sin(a) * r, {
-          anchor: { x: gx, z: gz, r: 14 }, groupId: gi,
+          anchor: { x: gx, z: gz, r: 14 }, groupId: gi, patrol:true,
         });
       }
     });
@@ -477,8 +499,9 @@ export class Zombies {
     }
     // 🤖 рівно 3 зомбі-роботи на рівень (де дозволено), рознесені по карті
     if (this._allowRobot) {
-      for (const [rx, rz] of [[56, -44], [-44, 56], [24, 80]]) {
-        this.spawn('robot', rx, rz, { anchor: { x: rx, z: rz, r: 16 }, groupId: 1 });
+      const paths=routes?[routes[1],routes[3],routes[5]]:[[56, -44], [-44, 56], [24, 80]];
+      for (const [rx, rz] of paths) {
+        this.spawn('robot', rx, rz, { anchor: { x: rx, z: rz, r: 16 }, groupId: 1, patrol:true });
       }
     }
     // охорона місій
@@ -519,7 +542,7 @@ export class Zombies {
         const z = gs.site.z + Math.sin(a) * r;
         this.spawn(type, x, z, {
           anchor: { x: gs.site.x, z: gs.site.z, r: gs.site.r },
-          guard: true, groupId: gs.gid,
+          guard: true, groupId: gs.gid, patrol:true,
           zone: gs.site === this.L.warehouse ? 'warehouse' : null,
         });
       });
@@ -540,9 +563,9 @@ export class Zombies {
     const { x, z } = ambient
       ? this._goldenSpawnPoint(this.level.player.pos.x, this.level.player.pos.z, 30, 60, true)
       : this._goldenSpawnPoint(0, 0, 80, 150, false);
-    const z_ = this.spawn('walker', x, z, { golden: true, ambientGolden: ambient });
+    const z_ = this.spawn('walker', x, z, { golden: true, ambientGolden: ambient, patrol:!ambient });
     this.setConfiguredHp(z_, 80);
-    z_.anchor = { x, z, r: 30 };
+    z_.anchor = { x:z_.x, z:z_.z, r: 30 };
     return z_;
   }
 
@@ -681,7 +704,9 @@ export class Zombies {
     const { x, z } = this.L.arena;
     const cfg = (this.level.country && this.level.country.boss) || { hp: 1300, frost: false };
     const style = cfg.style || (cfg.frost ? 'frost' : 'king');
-    const b = this.spawn('boss', x, z - 6, { horde: false, style });
+    const yaw=this.world.finaleGround?.yaw??0;
+    const b=this.spawn('boss',x-6*Math.sin(yaw),z-6*Math.cos(yaw),{horde:false,style});
+    b.rig.group.rotation.y=yaw+Math.PI;
     // 🤝 кооп: бос міцніший пропорційно команді (×N гравців)
     // ⭐ зірки (M7): бос масштабується м'якше (×0.5/зірка), щоб не став «губкою для куль»; на ★1 — ×1.
     const _bs = this.diffStar > 1 ? (1 + 0.5 * (this.diffStar - 1)) : 1;
@@ -877,6 +902,7 @@ export class Zombies {
       if (!(z.stats && z.stats.stunImmune) && (staggerTime > 0 || armInterrupt)) {
         z.staggerT = Math.max(z.staggerT || 0, staggerTime || 0.18);
         z.state = 'stagger';
+        if (z.type === 'tank') z.telegraph = 0;
         z.throwProj = false;
         z.didHit = true;
         z.rig.anim.staggerSide = side;
@@ -963,16 +989,20 @@ export class Zombies {
   }
 
   hearShot(x, zPos, radius) {
+    if (this.mirror || !(radius > 0) || !Number.isFinite(x) || !Number.isFinite(zPos)) return;
     const r2 = radius * radius;
     for (const zombie of this.list) {
-      if (zombie.state === 'dead' || zombie.aggroed) continue;
+      if (zombie.state === 'dead' || zombie.aggroed || zombie.gone || zombie.golden) continue;
       const dx = zombie.x - x, dz = zombie.z - zPos;
       if (dx * dx + dz * dz > r2) continue;
       zombie.sleeping = false;
       zombie.state = 'investigate';
       zombie.investigateX = x;
       zombie.investigateZ = zPos;
-      zombie.investigateT = 4;
+      // Волоцюга має встигнути дістатися останньої почутої точки навіть пішки.
+      zombie.investigateT = zombie.type === 'walker'
+        ? clamp(Math.hypot(dx, dz) / zombie.stats.speed + 3, 4, 33) : 4;
+      zombie.lookT = 0;
     }
   }
 
@@ -1184,6 +1214,10 @@ export class Zombies {
       // 💫 оглушений: завмирає на місці (ні руху, ні атак), ледь хитається «в зірках»
       if (z.attackLockT > 0) z.attackLockT = Math.max(0, z.attackLockT - dt);
       if (z.stunT > 0) {
+        if (z.type === 'tank' && z.telegraph > 0) {
+          z.telegraph = 0;
+          z.state = 'chase';
+        }
         z.stunT -= dt;
         setAnim(rig, 'idle');
         rig.group.rotation.y += Math.sin(z.stunT * 40) * 0.04;
@@ -1289,13 +1323,15 @@ export class Zombies {
 
       // LOD: далекі неагресивні зомбі майже не оновлюємо
       if (distP > 110 && !z.aggroed) {
-        // охоронці, що відійшли, повертаються додому миттєво (поза екраном)
-        if (z.guard && Math.hypot(z.x - z.anchor.x, z.z - z.anchor.z) > 10) {
-          const a = this.rng.next() * 6.28;
-          z.x = z.anchor.x + Math.cos(a) * z.anchor.r * 0.5;
-          z.z = z.anchor.z + Math.sin(a) * z.anchor.r * 0.5;
-          z.y = z.zone === 'castle-dungeon' ? this.world.dungeonGroundH(z.x, z.z) : this.world.groundH(z.x, z.z);
-          rig.group.position.set(z.x, z.y, z.z);
+        // Повертаємо на власний пост тільки тих, хто вибіг за межі
+        // патруля. Перехід не витрачає RNG і не повторюється в наступному
+        // кадрі, навіть коли радіус складу більший за 20 м.
+        if (z.guard && z.post &&
+            (z.x-z.post.x)**2+(z.z-z.post.z)**2>Math.max(14,z.anchor.r+4)**2) {
+          z.wx=z.x=z.post.x;
+          z.wz=z.z=z.post.z;
+          z.y=z.post.y;
+          rig.group.position.set(z.x,z.y,z.z);
         }
         if (this.rng.chance(0.02)) rig.group.rotation.y += 0.3;
         continue;
@@ -1313,12 +1349,22 @@ export class Zombies {
         if (z.recoverT === 0) z.state = z.aggroed ? 'chase' : 'wander';
       } else if (z.state === 'investigate') {
         z.investigateT = Math.max(0, (z.investigateT || 0) - dt);
-        if (playerAlive && distP < st.aggro * nightAggro) {
+        // Поки шукає звук, не вгадує положення гравця за стіною.
+        z.lookT -= dt;
+        if (playerAlive && distP < st.aggro * nightAggro && z.lookT <= 0) {
+          z.lookT = 0.2;
+          this._p0.set(z.x, z.y + z.rig.height * 0.75, z.z);
+          this._p1.set(dxP, tp.y + 1.2 - this._p0.y, dzP);
+          const length = this._p1.length();
+          if (this.world.shotBlockDist(this._p0, this._p1.normalize(), length) >= length - 0.1) this._aggro(z);
+        }
+        if (z.aggroed) {
           z.state = 'chase';
-          this._aggro(z);
-        } else if (z.investigateT === 0 || Math.hypot(z.investigateX - z.x, z.investigateZ - z.z) < 1) {
+        } else if (z.investigateT === 0) {
           z.state = 'wander';
           z.wanderT = 0;
+        } else if (Math.hypot(z.investigateX - z.x, z.investigateZ - z.z) < 1) {
+          z.investigateT = Math.min(z.investigateT, 1.25);
         }
       } else if (z.state === 'approach') {
         if (!playerAlive) {
@@ -1366,7 +1412,8 @@ export class Zombies {
             z.didHit = false;
             z.throwProj = false;
             z.attackDestructible = null;
-            setAnim(rig, 'attack');
+            if (z.type === 'tank') z.telegraph = TANK_WINDUP;
+            else setAnim(rig, 'attack');
             if (usesMeleeSlot) meleeSlots.set(attackKey, (meleeSlots.get(attackKey) || 0) + 1);
           }
         } else if (usesMeleeSlot && distP < st.attackR * 1.35 && dyP <= 1.4
@@ -1401,6 +1448,9 @@ export class Zombies {
             z.aggroed = false;
           }
         }
+      } else if (z.state === 'attack' && z.type === 'tank' && z.telegraph > 0) {
+        z.telegraph = Math.max(0, z.telegraph - dt);
+        if (!z.telegraph) setAnim(rig, 'attack');
       } else if (z.state === 'attack') {
         z.attackT += dt / 0.55;
         if (!z.didHit && z.attackT > 0.45) {
@@ -1814,6 +1864,69 @@ export class Zombies {
     }
   }
 
+  // Три найближчі підходи. Лише сусіди з готової сітки, без пошуку по всій орді.
+  _runnerLane(z, dx, dz, distance) {
+    const forward = Math.min(4, distance * 0.6);
+    const width = Math.min(1.8, distance * 0.35);
+    let best = z.flankLane, min = Infinity;
+    for (let lane = -1; lane <= 1; lane++) {
+      const x = z.x + (dx * forward - dz * lane * width) / distance;
+      const pz = z.z + (dz * forward + dx * lane * width) / distance;
+      const point = this.world.collide(x, pz, z.rig.radius * 0.8, z.y);
+      let cost = Math.abs(point.x - x) + Math.abs(point.z - pz) > 0.01 ? 20 : 0;
+      const cx = Math.floor(x / SEP_CELL), cz = Math.floor(pz / SEP_CELL);
+      for (let i = cx - 1; i <= cx + 1; i++) {
+        for (let j = cz - 1; j <= cz + 1; j++) {
+          const bucket = this._sepGrid.get(SKEY(i, j));
+          if (!bucket) continue;
+          for (const other of bucket) {
+            if (other === z || other.gone || other.state === 'dead') continue;
+            const d2 = (other.x - x) ** 2 + (other.z - pz) ** 2;
+            cost += Math.max(0, 2.25 - d2);
+          }
+        }
+      }
+      if (lane !== z.flankLane) cost += 0.15; // не смикатися між рівноцінними боками
+      if (cost < min) { min = cost; best = lane; }
+    }
+    return best;
+  }
+
+  // Якщо ціль за стіною будинку, спершу вийти на вісь дверей з власного боку.
+  // Після перетину порога звичайна погоня/пошук шуму продовжується відразу.
+  _doorTarget(z, tx, tz) {
+    const entrances = this.world.entrances;
+    if (!entrances || z.zone) return null;
+    for (const door of entrances) {
+      const { x, z: pz, c, s, half, depth, offset } = door;
+      if (z.y > door.top || Math.abs(z.x - x) > 15 || Math.abs(z.z - pz) > 15) continue;
+      const a = (z.x - x) * s + (z.z - pz) * c;
+      const b = (tx - x) * s + (tz - pz) * c;
+      const lateral = (z.x - x) * c - (z.z - pz) * s;
+      const inside = a > 0 && a < depth && Math.abs(lateral + offset) < half;
+      const targetInside = b > 0 && b < depth && Math.abs((tx - x) * c - (tz - pz) * s + offset) < half;
+      if (inside === targetInside) continue;
+      const goal = this._doorGoal || (this._doorGoal = {});
+      let across = 0;
+      let along = inside ? 1.15 : -1.15;
+      if (door.barn && !this.world.barnOpened && !this.world.barnDoorDestructible?.destroyed) {
+        along = inside ? 2.2 : -2.2;
+      } else if (!inside && a > -0.75 && Math.abs(lateral + offset) >= half) {
+        // З тилу спершу обійти ближній кут, потім іти вздовж бічної стіни.
+        across = Math.sign(lateral + offset) * (half + 1.1) - offset;
+      } else if (!inside && a >= depth) {
+        across = (lateral + offset < 0 ? -1 : 1) * (half + 1.1) - offset;
+        along = depth + 1.1;
+      } else if (Math.abs(lateral) <= STEER_STOP || Math.abs(a) < 0.55) {
+        along = -along;
+      }
+      goal.x = x + s * along + c * across;
+      goal.z = pz + c * along - s * across;
+      return goal;
+    }
+    return null;
+  }
+
   // 🚶 Рух + сепарація (бакет-сітка) + чесні схили + колізії + поворот + анімація. distP/dxP/dzP/tp — ціль.
   _moveAndAnimateZombie(z, dt, distP, dxP, dzP, tp) {
     const st = z.stats;
@@ -1848,6 +1961,13 @@ export class Zombies {
         // Відкриті зграї оббігають гравця зліва/справа. Біля дистанції удару
         // зміщення зникає, тому мелі лишається точним і передбачуваним.
         if (!z.guard && !z.ranged && z.type !== 'boss' && z.zone !== 'castle-dungeon' && distP > st.attackR * 1.2) {
+          if (z.type === 'runner' && distP <= 30) {
+            z.chooseLaneT = (z.chooseLaneT || 0) - dt;
+            if (z.chooseLaneT <= 0) {
+              z.flankLane = this._runnerLane(z, dxP, dzP, distP);
+              z.chooseLaneT = 0.3 + (z.nid % 4) * 0.03;
+            }
+          }
           const lane = Number.isFinite(z.flankLane) ? z.flankLane : ((z.nid % 3) - 1);
           const flank = lane * Math.min(4.5, (distP - st.attackR * 1.2) * 0.32);
           if (flank && distP > 0.01) {
@@ -1861,6 +1981,11 @@ export class Zombies {
       targetX = z.wx; targetZ = z.wz;
       spd = st.speed;
       if (Math.hypot(z.wx - z.x, z.wz - z.z) < 1) spd = 0;
+    }
+    if ((z.type === 'walker' || z.type === 'runner' || z.type === 'tank')
+      && (z.state === 'chase' || z.state === 'investigate')) {
+      const goal = z.state === 'chase' ? this._doorTarget(z, tp.x, tp.z) : this._doorTarget(z, targetX, targetZ);
+      if (goal) { targetX = goal.x; targetZ = goal.z; }
     }
     if (z.charging > 0 || z.telegraph > 0 || z.explodeT > 0) spd = 0;
     if (z.slowT > 0) {
@@ -1878,10 +2003,10 @@ export class Zombies {
     if (spd > 0 && targetX !== null) {
       const dx = targetX - z.x, dz = targetZ - z.z;
       const d = Math.hypot(dx, dz);
-      if (d > 0.4) {
+      if (d > STEER_STOP) {
         const dirX = dx / d, dirZ = dz / d;
         let moveX = dirX, moveZ = dirZ;
-        if (avoiding && z.state === 'chase') {
+        if (avoiding && (z.state === 'chase' || z.state === 'investigate')) {
           const side = z.avoidSide || 1;
           moveX = dirX * 0.34 - dirZ * side * 0.94;
           moveZ = dirZ * 0.34 + dirX * side * 0.94;
@@ -1914,7 +2039,7 @@ export class Zombies {
         if (this.world._terrainMod) {
           const groundAt = z.zone === 'castle-dungeon'
             ? (x, zPos) => this.world.dungeonGroundH(x, zPos)
-            : (x, zPos) => this.world.groundH(x, zPos);
+            : (x, zPos) => this.world.walkH(x, zPos);
           // 🚀 висоту під зомбі семплимо раз/кадр: на старті кадру (x,z) ще ті самі,
           // що в кінці минулого (рух застосовується нижче) — переюзаємо кеш точним збігом.
           const ghO = (z._ghX === z.x && z._ghZ === z.z) ? z._gh : groundAt(z.x, z.z);
@@ -1947,7 +2072,7 @@ export class Zombies {
       if (Math.abs(z.kbX) + Math.abs(z.kbZ) < 0.04) z.kbX = z.kbZ = 0;
     }
     // колізії зі світом
-    const solved = this.world.collide(z.x, z.z, z.rig.radius * 0.8, z.y);
+    const solved = this.world.collide(z.x, z.z, z.rig.radius * 0.8, z.y, z.zone==='castle-dungeon');
     z.x = solved.x;
     z.z = solved.z;
     const dungeon = z.zone === 'castle-dungeon' ? this.world.castleDungeon : null;
@@ -1958,15 +2083,15 @@ export class Zombies {
       z.kbX = 0;
       z.kbZ = 0;
     }
-    const gh = z.zone === 'castle-dungeon' ? this.world.dungeonGroundH(z.x, z.z) : this.world.groundH(z.x, z.z);
+    const gh = z.zone === 'castle-dungeon' ? this.world.dungeonGroundH(z.x, z.z) : this.world.walkH(z.x, z.z);
     z._ghX = z.x; z._ghZ = z.z; z._gh = gh; // кеш для slope-чеку наступного кадру
-    z.y = Math.max(gh, this.world.floorAt(z.x, z.z, z.y));
+    z.y = dungeon ? gh : Math.max(gh, this.world.floorAt(z.x, z.z, z.y));
     const movedX = z.x - startX, movedZ = z.z - startZ;
     const movedD = Math.hypot(movedX, movedZ);
     moving = spd > 0 && movedD > 1e-4;
 
     // 0.8с без прогресу — боковий обхід; 1.8с — міняємо бік і локальну flank-ціль.
-    if (z.state === 'chase' && spd > 0 && targetX !== null && !z.charging && !z.telegraph) {
+    if ((z.state === 'chase' || z.state === 'investigate') && spd > 0 && targetX !== null && !z.charging && !z.telegraph) {
       const tx = targetX - startX, tz = targetZ - startZ;
       const td = Math.hypot(tx, tz);
       const expected = spd * dt;
@@ -2002,6 +2127,7 @@ export class Zombies {
     z._netMoving = moving;
     rig.group.position.set(z.x, z.y, z.z);
 
+    if (z.type === 'tank' && z.telegraph > 0) return tankWindup(rig, dt);
     if (z.state !== 'attack') {
       if (z.telegraph > 0) {
         setAnim(rig, 'cheer'); // махає руками — телеграф чарджу
@@ -2221,7 +2347,9 @@ export class Zombies {
     if (o.sh !== undefined && z_.shieldMax > 0) this._applyShieldPct(z_, o.sh);
     if (o.ch !== undefined && z_.chestMax > 0) this._applyChestPct(z_, o.ch);
     z_.netT = { x, z, y: z_.y };
-    z_.netB = 0;
+    z_.netB = o.b || 0;
+    if (o.b) z_.state = zombieStateName(o.b);
+    if (Number.isFinite(o.yaw)) z_.rig.group.rotation.y = o.yaw;
     return z_;
   }
 
@@ -2317,6 +2445,7 @@ export class Zombies {
       if (!z || z.state === 'dead') continue;
       z.netT = { x: t[1], z: t[2], y: t[3] };
       z.netB = t[4];
+      z.state = zombieStateName(z.netB);
       z.hp = Math.max(1, Math.round((z.maxHp * t[5]) / 100));
       if (t.length > 6) {
         const v = t[6];
@@ -2364,7 +2493,7 @@ export class Zombies {
         continue;
       }
       const b = z.netB || 0;
-      const state = b & ZS_MASK; // 0 wander 1 chase 2 attack 3 dead 4 flee 5 stagger 6 recover
+      const state = b & ZS_MASK;
       const charging = (b & ZF.CHARGING) !== 0;
       const telegraph = (b & ZF.TELEGRAPH) !== 0;
       if (z.netT) {
@@ -2401,6 +2530,10 @@ export class Zombies {
         continue;
       }
       const moving = (z._mirrorSpd || 0) > 0.6;
+      if (z.type === 'tank' && telegraph) {
+        tankWindup(rig, dt);
+        continue;
+      }
       if (state === 2) {
         if (rig.anim.mode !== 'attack') setAnim(rig, 'attack');
         else if (rig.anim.attackT >= 1) { rig.anim.attackT = 0; }

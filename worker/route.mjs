@@ -1,3 +1,18 @@
+// Гра має чотири слоти. Перший завжди залишається в хоста, навіть під
+// час розриву. Для гостей зберігаємо місце на час тихого повернення.
+export const MAX_PLAYERS = 4;
+export function freeGuestSlot(peers, next, reserved, now = Date.now()) {
+  for (let i = 0; i < MAX_PLAYERS - 1; i++) {
+    const id = 2 + ((next - 2 + i) % (MAX_PLAYERS - 1));
+    if (!peers.has(id) && !(reserved[id] > now)) return id;
+  }
+  return 0;
+}
+
+export function guestReservation(code, reason) {
+  return code === 1000 && String(reason) === 'leave' ? 0 : Date.now() + 30_000;
+}
+
 // 📦 Спільна логіка фан-ауту пачки {t:'b', m:[{to,d},…]} по отримувачах.
 // Ідентична у dev-relay (ws) і Cloudflare-воркері (Hibernation) — самі виклики
 // send() різні, тож тут ЛИШЕ чиста трансформація: групуємо d по pid у порядку

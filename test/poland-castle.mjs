@@ -158,24 +158,37 @@ try {
   await page.waitForTimeout(350);
   await page.screenshot({ path: 'test-results/poland-castle-gate.png' });
 
-  await page.evaluate(() => {
+  const bells = await page.evaluate(() => {
     const g = window.__game;
     const castle = g.level.missions.delegate.get('castle');
     g.test.teleport(castle.plantPoint.x, castle.plantPoint.z);
     g.level.missions.update(0.016, g.input, true);
     if (castle.phase !== 'plant') throw new Error(`біля воріт має зʼявитися встановлення, маємо ${castle.phase}`);
     castle.plantProgress = 0.99;
+    let count = 0;
+    const ring = g.audio.castleBell;
+    g.audio.castleBell = () => { count++; ring.call(g.audio); };
     g.test.key('KeyE', true);
     g.level.missions.update(0.1, g.input, true);
     g.test.key('KeyE', false);
+    g.audio.castleBell = ring;
+    return count;
   });
+  assert(bells === 1, 'дзвін лунає раз при відкритті брами');
   state = await page.evaluate(() => {
     const g = window.__game;
     const castle = g.level.missions.delegate.get('castle');
     const knights = castle.guards.filter((z) => z.castleKnight);
     const regular = castle.guards.filter((z) => !z.castleKnight);
     const archers = castle.archers;
+    const { world } = g.level, gate = world.castleGate;
+    let largestPush = 0;
+    for (let dz = -6; dz <= 6; dz += 0.25) {
+      const z = gate.z + dz, solved = world.collide(gate.x, z, 0.45, world.groundH(gate.x, z));
+      largestPush = Math.max(largestPush, Math.hypot(solved.x - gate.x, solved.z - z));
+    }
     return {
+      largestPush,
       phase: castle.phase,
       total: castle.guards.length,
       regular: regular.length,
@@ -192,6 +205,7 @@ try {
   assert(state.knightStats.every((s) => s.join(',') === '150,150,500,500,250,250'), 'кожен лицар має точні HP і міцність броні', JSON.stringify(state.knightStats));
   assert(state.archerStats.length === 4 && state.archerStats.every((s, i) => s.slice(0, 6).join(',') === 'archer,120,120,7,125,125' && s[6] === state.towerHeights[i]), 'на кожній башті стоїть лучник: 120 HP, 7 шкоди, шолом 125', JSON.stringify(state.archerStats));
   assert(state.gateDestroyed && state.gatePhysicsGone, 'вибух прибирає ворота, collider і невидиму перешкоду для куль');
+  assert(state.largestPush < 0.01, 'після відкриття брами дорога крізь неї вільна', JSON.stringify(state));
   await page.waitForTimeout(450);
   await page.screenshot({ path: 'test-results/poland-castle-fight.png' });
 

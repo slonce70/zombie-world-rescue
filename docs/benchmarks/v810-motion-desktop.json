@@ -1,0 +1,111 @@
+{
+  "viewport": {
+    "width": 1440,
+    "height": 900
+  },
+  "browser": "159.0.8154.58",
+  "samples": [
+    {
+      "id": "UKR",
+      "version": 810,
+      "night": 0,
+      "loadMs": 870.7,
+      "firstMs": 52.5,
+      "meters": 73.39,
+      "renderFrames": 782,
+      "frames": 782,
+      "cold": {
+        "fps": 31.24,
+        "frames": 63,
+        "over22": 3,
+        "p50": 16.7,
+        "p95": 16.8,
+        "p99": 900,
+        "max": 900
+      },
+      "motion": {
+        "fps": 59.92,
+        "frames": 719,
+        "over22": 1,
+        "p50": 16.7,
+        "p95": 16.8,
+        "p99": 16.8,
+        "max": 33.4
+      },
+      "maxCalls": 201,
+      "maxTriangles": 332976,
+      "ratio": [
+        1,
+        1
+      ]
+    },
+    {
+      "id": "JPN",
+      "version": 810,
+      "night": 1,
+      "loadMs": 561.8,
+      "firstMs": 23,
+      "meters": 75.75,
+      "renderFrames": 808,
+      "frames": 808,
+      "cold": {
+        "fps": 43.5,
+        "frames": 87,
+        "over22": 2,
+        "p50": 16.7,
+        "p95": 16.8,
+        "p99": 550.1,
+        "max": 550.1
+      },
+      "motion": {
+        "fps": 60,
+        "frames": 721,
+        "over22": 0,
+        "p50": 16.7,
+        "p95": 16.7,
+        "p99": 16.8,
+        "max": 16.8
+      },
+      "maxCalls": 257,
+      "maxTriangles": 345384,
+      "ratio": [
+        1,
+        1
+      ]
+    },
+    {
+      "id": "CHN",
+      "version": 810,
+      "night": 1,
+      "loadMs": 286.2,
+      "firstMs": 10.2,
+      "meters": 76.8,
+      "renderFrames": 826,
+      "frames": 826,
+      "cold": {
+        "fps": 52.5,
+        "frames": 105,
+        "over22": 2,
+        "p50": 16.7,
+        "p95": 16.8,
+        "p99": 33.3,
+        "max": 250
+      },
+      "motion": {
+        "fps": 60,
+        "frames": 721,
+        "over22": 0,
+        "p50": 16.7,
+        "p95": 16.8,
+        "p99": 16.8,
+        "max": 16.8
+      },
+      "maxCalls": 227,
+      "maxTriangles": 299038,
+      "ratio": [
+        1,
+        1
+      ]
+    }
+  ]
+}

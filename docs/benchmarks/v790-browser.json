@@ -1,0 +1,117 @@
+{
+  "mode": "short",
+  "browser": "Chromium 148.0.7778.96",
+  "renderer": "SwiftShader",
+  "viewport": {
+    "width": 844,
+    "height": 390
+  },
+  "deviceScaleFactor": 2,
+  "quality": "auto",
+  "version": 790,
+  "country": "UKR",
+  "seed": 1377,
+  "firstLevelFrameMs": 25691.7,
+  "spawn": {
+    "warmFrames": 4,
+    "warmMs": 3199.9,
+    "intervals": 12,
+    "durationMs": 1666.5,
+    "intervalMs": {
+      "min": 16.7,
+      "p50": 100.5,
+      "p95": 400,
+      "max": 400
+    },
+    "calls": {
+      "min": 258,
+      "p50": 258,
+      "p95": 260,
+      "max": 260
+    },
+    "triangles": {
+      "min": 468369,
+      "p50": 468369,
+      "p95": 468393,
+      "max": 468393
+    },
+    "textures": {
+      "min": 47,
+      "p50": 47,
+      "p95": 47,
+      "max": 47
+    },
+    "geometries": {
+      "min": 206,
+      "p50": 206,
+      "p95": 206,
+      "max": 206
+    },
+    "pixelRatio": {
+      "min": 1.25,
+      "p50": 1.25,
+      "p95": 1.25,
+      "max": 1.25
+    },
+    "hordeDrawn": {
+      "min": 0,
+      "p50": 0,
+      "p95": 0,
+      "max": 0
+    }
+  },
+  "horde": {
+    "warmFrames": 4,
+    "warmMs": 983.3,
+    "intervals": 12,
+    "durationMs": 4716.6,
+    "intervalMs": {
+      "min": 132.7,
+      "p50": 283.2,
+      "p95": 1550,
+      "max": 1550
+    },
+    "calls": {
+      "min": 285,
+      "p50": 285,
+      "p95": 288,
+      "max": 288
+    },
+    "triangles": {
+      "min": 701163,
+      "p50": 701163,
+      "p95": 701283,
+      "max": 701283
+    },
+    "textures": {
+      "min": 83,
+      "p50": 83,
+      "p95": 83,
+      "max": 83
+    },
+    "geometries": {
+      "min": 208,
+      "p50": 208,
+      "p95": 208,
+      "max": 208
+    },
+    "pixelRatio": {
+      "min": 1,
+      "p50": 1,
+      "p95": 1,
+      "max": 1
+    },
+    "hordeDrawn": {
+      "min": 36,
+      "p50": 36,
+      "p95": 36,
+      "max": 36
+    }
+  },
+  "notes": [
+    "Software rendering in headless Chromium. This is not a hardware or phone FPS result.",
+    "Cold navigation to first observed level render, then consecutive rAF intervals with nearest-rank percentiles. GPU completion is not measured.",
+    "Stationary UKR spawn. Second sample adds 36 animated enemies held in formation. Drawn means submitted in the main pass, regardless of occlusion.",
+    "Three.js memory values count resources, not bytes. No external network or service worker."
+  ]
+}

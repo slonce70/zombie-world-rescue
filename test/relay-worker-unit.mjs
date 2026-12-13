@@ -140,6 +140,28 @@ async function dropHost(room, socket) {
   await room.webSocketClose(socket);
 }
 
+test('гості по черзі займають вільний слот, а розрив зберігає місце для повернення', async () => {
+  const room = newRoom();
+  await connect(room, 'create=1');
+  const player = await connect(room, '');
+  const teammate = await connect(room, '');
+  await dropHost(room, player.socket); // розрив гостя 2, його місце зарезервоване
+  assert.ok(room._store.get('reserved')[2] > Date.now());
+  room._store.set('nextId', 5); // жива кімната з попередньої версії воркера
+  for (let i = 0; i < 6; i++) {
+    const visitor = await connect(room, '');
+    assert.equal(visitor.you, 4);
+    room._sockets.splice(room._sockets.indexOf(visitor.socket), 1);
+    await room.webSocketClose(visitor.socket, 1000, 'leave');
+    assert.equal(room._store.get('reserved')[4], 0);
+    assert.equal(room._peers().get(3), teammate.socket);
+  }
+  const back = await connect(room, 'resume=2&resumeKey=' + encodeURIComponent(player.rk));
+  assert.equal(back.you, 2);
+  assert.equal((await connect(room, '')).you, 4);
+  assert.equal(room._peers().size, 4);
+});
+
 test('нова кімната створюється як раніше', async () => {
   const room = newRoom();
   const host = await connect(room, 'create=1');

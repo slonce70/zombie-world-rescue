@@ -12,9 +12,9 @@ let failed = 0;
 const check = makeCheck(() => failed++);
 
 // DEU і TUR — найширші ріки і найкрутіші схили під селом; UKR ганяє той самий
-// код на вужчому потічку (див. test/terrain-geometry.mjs). CHN — без ріки, але
+// код на вужчому потічку (див. test/terrain-geometry.mjs). POL — сніжне село. CHN — без ріки, але
 // з Великою стіною на хребті.
-for (const country of ['DEU', 'TUR', 'CHN']) {
+for (const country of ['DEU', 'TUR', 'POL', 'CHN']) {
   await page.goto(`${BASE}/?test&fresh&country=${country}`);
   await page.waitForFunction(() => window.__game && window.__game.state === 'level', null, { timeout: 60000 });
 

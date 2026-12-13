@@ -4,8 +4,9 @@
 import { ridge, mesa, terraces } from '../utils.js';
 
 export default {
+  art: 'ESP',
   bound: 350,
-  spawn: { x: 0, z: 168 },
+  spawn: { x: -74, z: 143 },
   // 🏔️ сухі іспанські пагорби: м'які кряжі на заході й сході, тераси оливкового
   // гаю сходинками, рівне плато під ареною кориди (повний плаский core під трибунами)
   terrain: (x, z) =>
@@ -15,27 +16,33 @@ export default {
     + mesa(x, z, 16, -158, 36, 4, 14),
   sites: {
     village: { x: 0, z: 4, r: 40 },
-    rescue: { x: -92, z: -58, r: 16 },
+    rescue: { x: -84, z: 65, r: 16 },
     tower: { x: 118, z: -86, r: 16 },
-    warehouse: { x: -110, z: 60, r: 22 },
+    warehouse: { x: 88, z: 16, r: 22 },
     arena: { x: 16, z: -158, r: 34 },
   },
   // 📖 «Фієста повертається»: точки історії (поруч із моделями, не всередині)
   storySites: {
-    musicians: { x: -92, z: -58, r: 8 },     // музиканти ховаються = сайт порятунку
+    musicians: { x: -84, z: 65, r: 8 },
     bellTower: { x: 118, z: -78, r: 10 },    // святковий дзвін = пагорб вежі (модель на 118,-86)
-    fireworks: { x: -110, z: 46, r: 8 },     // перед ворітьми складу (ящики z 51..54 і ангар — точка південніше)
+    fireworks: { x: 88, z: 2, r: 8 },
     fiestaSquare: { x: 5, z: 14, r: 8 },     // площа фієсти (фонтан на 0,24 і батут на 13,30 — точка збоку)
     manor: { x: 150, z: 150, r: 93.333, w: 186.666, d: 186.666 }, // територія 350×350 м
     arena: { x: 16, z: -158, r: 32 },
   },
+  // Вулиця музикантів веде на площу. Від неї три промені до собору, арени й маєтку.
+  parade: [{x:90,z:0},{x:71,z:-2},{x:66,z:14},{x:58,z:25},{x:37,z:25},{x:15,z:14}],
   roads: [
-    [[0, 188], [0, 124], [2, 62], [0, 18]],              // південний в'їзд
-    [[-10, -4], [-46, -24], [-78, -46], [-90, -54]],     // село → порятунок
-    [[10, -8], [56, -38], [92, -66], [115, -83]],        // село → вежа
-    [[-8, 10], [-48, 28], [-84, 46], [-106, 56]],        // село → склад
-    [[4, -16], [10, -72], [14, -126], [16, -146]],       // село → арена-корида
-    [[18, 28], [48, 62], [56, 108], [56.7, 150]],         // село → західна брама маєтку
+    [[-74, 182], [-74, 93], [-61, 78], [-38, 77], [-11, 46], [-5, 33]],
+    [[-74, 93], [-70, 77], [-70, 56], [-84, 54]],
+    [[7, 14], [43, 2], [78, -36], [103, -68], [116, -82]],
+    [[7, 14], [37, 25], [58, 25], [66, 14], [71, -2], [90, 0]],
+    [[4, -16], [10, -72], [14, -126], [16, -148]],
+    [[37, 25], [49, 61], [50, 110], [56.7, 150]],
+    [[-62, 77], [-26, 101], [19, 108], [50, 110]],
+    [[-84, 54], [-106, 33], [-95, -9], [-44, -20], [4, -16]],
+    [[-5, 33], [-25, 27], [-25, -8], [4, -16]],
+    [[7, 14], [7, 42], [37, 44], [37, 25]],
   ],
   hills: [
     { x: 118, z: -86, h: 8, sigma: 40 },   // пагорб вежі
@@ -49,17 +56,26 @@ export default {
     { x: 150, z: 150, r: 132 }, // рівна територія маєтку
   ],
   houses: [
-    { x: 16, z: 34, ry: Math.PI / 2, enterable: true, surprise: false },
-    { x: -16, z: 30, ry: -Math.PI / 2, tall: true, enterable: true, surprise: true },
-    { x: 18, z: 8, ry: Math.PI / 2, tall: true },
-    { x: -18, z: -8, ry: -Math.PI / 2, enterable: true, surprise: false },
-    { x: -30, z: -26, ry: 0 },
-    { x: 30, z: -22, ry: Math.PI, enterable: true, surprise: true },
-    { x: -10, z: 76, ry: -Math.PI / 2, enterable: true, surprise: false },
-    { x: 16, z: 100, ry: Math.PI / 2 },
-    { x: -50, z: 36, ry: 0 },
+    { x: 18, z: 31, ry: 1.57, enterable: true, surprise: false },
+    { x: -14, z: 19, ry: -1.57, enterable: true, tall: true, surprise: true },
+    { x: 17, z: -1, ry: 1.57, tall: true },
+    { x: -13, z: 0, ry: 1.57, enterable: true, surprise: false },
+    { x: -36, z: 2, ry: -1.57, tall: true },
+    { x: 35, z: -20, ry: 3.1, enterable: true, tall: true, surprise: true },
+    { x: 25, z: 57, ry: 0.2, enterable: true, surprise: false },
+    { x: 28, z: 78, ry: 2.5, tall: true },
+    { x: 2, z: 4, ry: 1.57, tall: true },
+    { x: -38, z: 23, ry: -1.57, enterable: true, surprise: false },
+    { x: -47, z: 60, ry: 2.9, enterable: true, surprise: false },
+    { x: -92, z: 119, ry: -1.57, enterable: true, surprise: false },
+    { x: -92, z: 135, ry: -1.57, tall: true },
+    { x: -55, z: 110, ry: 1.57, tall: true },
+    { x: -51, z: 128, ry: 1.2, enterable: true, surprise: false },
+    { x: -109, z: 71, ry: -1, tall: true },
+    { x: 77, z: -12, ry: 1.8, enterable: true, surprise: false },
+    { x: -114, z: -19, ry: 2 },
   ],
-  villageExtras: ['well', 'lamps', 'fences'],
+  villageExtras: ['lamps'],
   landmarks: ['bullring', 'plazaFountain', 'oliveGrove', 'cathedral', 'zombieManor', 'birds'],
   landmarkParams: {
     bullring: { x: 16, z: -158 },
@@ -69,22 +85,21 @@ export default {
     zombieManor: { x: 150, z: 150, w: 186.666, d: 186.666 },
   },
   fun: {
-    barrels: [
-      [-104, 54], [-118, 66], [-86, -50], [10, -136], [26, -150], [36, -26], [6, 114],
-    ],
+    barrels: [[78, 10], [99, 20], [-75, 60], [3, -158], [26, -150], [36, -26], [-64, 100]],
     jumpPads: [
-      { x: 13, z: 30, power: 15 },        // на дах будинку
-      { x: 58, z: -22, power: 20 },       // собор — на дзвіницю
-      { x: -116, z: 65, power: 15 },      // склад — на дах
+      { x: 15, z: 27, power: 15, cache: 0 },
+      { x: 58, z: -22, power: 20 },
+      { x: 82, z: 21, power: 15, cache: 1 },
     ],
     soccerBall: { x: 4, z: 18 },
-    animals: 'hares',
+    habitat: { x: -66, z: 37, r: 17 },
+    animals: 'lynxes',
     goldenZombie: true,
     secretLoot: [
-      { x: -16, z: 30, dy: 5.4 },         // дах кам'яниці
-      { x: -110, z: 60, dy: 5.6 },        // дах складу
+      { x: -14, z: 19, dy: 5.4 },
+      { x: 88, z: 16, dy: 5.6 },
     ],
   },
   zombieDensity: 1.42,
-  signs: [{ x: 8, z: 158, ry: 0 }],
+  signs: [{ x: -66, z: 133, ry: 0 }],
 };

@@ -19,6 +19,19 @@ import { sanitizeSquad, sanitizeSquadNet } from '../squad.js';
 
 const NICK_KEY = 'zr-nick';
 const JOIN_WELCOME_TIMEOUT_MS = 30000;
+// Номер слота після розриву може дістатись іншому гравцеві. Для відбудови
+// впізнаємо повернення тієї самої вкладки за випадковою міткою кімнати.
+// Її отримує тільки хост. Ні cid, ні код відновлення профілю тут не потрібні.
+function visitTag(room) {
+  const key = 'zr-room-visit';
+  try {
+    const visit = JSON.parse(sessionStorage.getItem(key));
+    if (visit?.room === room && /^[a-f0-9]{16}$/.test(visit.tag)) return visit.tag;
+  } catch { /* приватний режим */ }
+  const tag = makeRunId();
+  try { sessionStorage.setItem(key, JSON.stringify({ room, tag })); } catch { /* до закриття вкладки */ }
+  return tag;
+}
 // 🚪 мінімальний інтервал між ПОВТОРНИМИ hello від того, хто вже в ростері
 // (_hostHello). Чесний повтор буває лише на реконекті, а там пауза між спробами
 // від 1200 мс — запас є; 60 Гц спаму тостами й ростером не лишається нічого.
@@ -253,8 +266,9 @@ export class CoopSession {
     this.state = 'lobby';
     this.roster.clear();
     // представляємось хосту
+    this._visitTag = visitTag(code);
     this.transport.send(1, {
-      t: 'hello', ...this.myInfo(),
+      t: 'hello', ...this.myInfo(), vtag: this._visitTag,
       build: this.game.constructor.APP_VERSION ?? window.__APP_VERSION,
       proto: PROTO_VERSION,
       from: this.invitedBy, // 🎁 нік із листівки (або null) — далі ростера не йде
@@ -669,7 +683,7 @@ export class CoopSession {
     if (this.net && this.net.onMessage(from, d)) return;
 
     if (this.role === 'host') {
-      if (d.t === 'hello') { this._noteInvite(from, d.from); this._hostHello(from, d); }
+      if (d.t === 'hello') this._hostHello(from, d);
       else if (d.t === 'bye') this._dropGuest(from, 'left');
       else if (d.t === 'role') this._hostSetGuestRole(from, d.r, d.rank);
       else if (d.t === 'ready') this._hostSetGuestReady(from, d.ready);
@@ -703,8 +717,14 @@ export class CoopSession {
         if (this._joinResolve) { this._joinResolve(); this._joinResolve = null; this._joinReject = null; }
         if (this.onRoster) this.onRoster();
       } else if (d.t === 'reject') {
-        if (this._joinReject) { this._joinReject(new Error(d.why === 'build' ? `build:${d.hostBuild}` : d.why)); this._joinReject = null; this._joinResolve = null; }
-        this.transport.close();
+        if (this._joinReject) {
+          this._joinReject(new Error(d.why === 'build' ? `build:${d.hostBuild}` : d.why));
+          this._joinReject = this._joinResolve = null;
+          // Навмисний close не викликає onClose. Після відмови не лишаємо
+          // фіктивне лобі, яке блокує запуск сольної місії.
+          this.transport.close();
+          this._reset();
+        } else this._roomOver(d.why);
       } else if (d.t === 'roster') {
         this.roster.clear();
         for (const r of d.list || []) { const c = sanitizeRosterEntry(r); if (c) this.roster.set(c.pid, c); }
@@ -849,6 +869,11 @@ export class CoopSession {
     const operationId = this.frontRun && this.frontRun.active && this.frontRun.active.operationId;
     const entry = sanitizeRosterEntry(d, from);
     if (!entry) { this.transport.send(from, { t: 'reject', why: 'invalid' }, true); return; }
+    // У публічному списку _rosterList() пропускає тільки поля sanitizeRosterEntry.
+    // Гість без мітки може грати, проте не успадкує чужої участі через той самий pid.
+    entry.vtag = typeof d.vtag === 'string' && /^[a-f0-9]{16}$/.test(d.vtag) ? d.vtag : (previous?.vtag || Symbol());
+    // Відхилений запит не залишає права на яйце наступному власнику слота.
+    if (d.from) this._noteInvite(from, d.from);
     entry.nick = nick;
     if (isReconnect) entry.ready = previous.ready === true;
     this.roster.set(from, entry);
@@ -904,6 +929,7 @@ export class CoopSession {
   _dropGuest(pid, why) {
     const r = this.roster.get(pid);
     if (!r) return;
+    this.net?.level?.missions?.noteVillageDeparture?.(r.vtag, why);
     const operationId = this.frontRun && this.frontRun.active && this.frontRun.active.operationId;
     if (why === 'lost' && this.mode === 'front' && operationId) {
       this.frontResumeReady.set(pid, { operationId, ready: r.ready === true });
@@ -967,7 +993,7 @@ export class CoopSession {
         // Як і хост, fail-closed: інакше гість продовжить бій під чужою ідентичністю.
         if (this.transport.you !== expectedPid) { this._roomOver('lost'); return; }
         this.transport.send(1, {
-          t: 'hello', ...this.myInfo(),
+          t: 'hello', ...this.myInfo(), vtag: this._visitTag,
           build: window.__APP_VERSION, proto: PROTO_VERSION, resume: 1,
           from: this.invitedBy, // після розриву оголошуємось так само, як при вході
         }, true);

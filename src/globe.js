@@ -1,5 +1,7 @@
 // Глобальна карта: 3D-глобус, захоплені країни, прогресія кампанії
 import * as THREE from 'three';
+import { makeHero, updateRig } from './characters.js';
+import { RNG, disposeObject } from './utils.js';
 import { t, keyHint } from './i18n.js';
 import { COUNTRIES, CAMPAIGN_ORDER, nextTarget, isCountryOpen } from './countries.js';
 import { countryStars, STARS_PER_COUNTRY } from './stars.js';
@@ -31,15 +33,60 @@ function latLonToVec3(lat, lon, r, out = new THREE.Vector3()) {
   );
 }
 
+// Зоряний пил і світло за обрієм. Печемо один раз поза ігровим RNG.
+function orbitSky() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 1536;
+  canvas.height = 960;
+  const c = canvas.getContext('2d');
+  c.fillStyle = '#040c21';
+  c.fillRect(0, 0, 1536, 960);
+  function glow(x, y, rx, ry, tint, rotation = 0) {
+    c.save();
+    c.translate(x, y);
+    c.rotate(rotation);
+    c.scale(rx, ry);
+    const grad = c.createRadialGradient(0, 0, 0, 0, 0, 1);
+    grad.addColorStop(0, tint);
+    grad.addColorStop(1, 'rgba(0,0,0,0)');
+    c.fillStyle = grad;
+    c.fillRect(-1, -1, 2, 2);
+    c.restore();
+  }
+  c.globalCompositeOperation = 'lighter';
+  glow(970, 480, 965, 660, '#104f94');
+  glow(570, 466, 1050, 282, '#133780', -0.42);
+  glow(303, 467, 341, 340, '#114468');
+  const rng = new RNG(1114);
+  for (let i = 0; i < 2000; i++) {
+    const x = rng.next() * 1536, y = rng.next() * 960;
+    const size = 0.55 + Math.pow(rng.next(), 6) * 1.9;
+    c.fillStyle = `rgba(178,220,255,${rng.range(0.12, 0.64)})`;
+    c.fillRect(x, y, size, size);
+    if (size > 2.33) {
+      glow(x + 1, y + 1, 10, 10, '#287acf');
+      glow(x + 1, y + 1, 2, 10, '#4aa4db');
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 export class Globe {
   constructor(game) {
     this.game = game;
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x070b1a);
+    this.scene.background = orbitSky();
     this.camera = new THREE.PerspectiveCamera(42, innerWidth / innerHeight, 0.1, 100);
     this.camera.position.set(0, 0.85, 3.1);
     this.camera.lookAt(0, 0.1, 0);
 
+    this.scene.add(this.camera);
+    this.stage = new THREE.Group();
+    this.camera.add(this.stage);
+    this._makePlatform();
+    this._reduced = matchMedia('(prefers-reduced-motion: reduce)');
     this.group = new THREE.Group();
     this.scene.add(this.group);
     this.R = 1;
@@ -57,14 +104,14 @@ export class Globe {
     this._paintedFront = null;
 
     // світло
-    this.scene.add(new THREE.AmbientLight(0xffffff, 1.0));
+    this.scene.add(new THREE.HemisphereLight(0xf1f8ff, 0x829cdb, 1.54));
     const dir = new THREE.DirectionalLight(0xfff5e0, 1.6);
-    dir.position.set(3, 2, 4);
+    dir.position.set(-2, 4, 3);
     this.scene.add(dir);
 
     // зірки
     const starGeo = new THREE.BufferGeometry();
-    const N = 1600;
+    const N = 900;
     const sp = new Float32Array(N * 3);
     for (let i = 0; i < N; i++) {
       const v = new THREE.Vector3().randomDirection().multiplyScalar(30 + Math.random() * 30);
@@ -76,11 +123,25 @@ export class Globe {
 
     // атмосфера
     const atmo = new THREE.Mesh(
-      new THREE.SphereGeometry(this.R * 1.08, 48, 32),
+      new THREE.SphereGeometry(this.R * 1.145, 48, 32),
       new THREE.ShaderMaterial({
         side: THREE.BackSide, transparent: true, depthWrite: false,
-        vertexShader: `varying vec3 vN; void main(){ vN = normalize(normalMatrix * normal); gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.0); }`,
-        fragmentShader: `varying vec3 vN; void main(){ float a = pow(0.75 - dot(vN, vec3(0,0,1.0)), 3.0); gl_FragColor = vec4(0.4, 0.7, 1.0, a*0.9); }`,
+        blending: THREE.AdditiveBlending,
+        vertexShader: `
+          varying vec3 vN, vEye;
+          void main(){
+            vec4 p = modelViewMatrix * vec4(position, 1.);
+            vN = normalMatrix * normal;
+            vEye = -p.xyz;
+            gl_Position = projectionMatrix * p;
+          }`,
+        fragmentShader: `
+          varying vec3 vN, vEye;
+          void main(){
+            float rim = abs(dot(normalize(vN), normalize(vEye)));
+            float halo = smoothstep(.01, .55, rim);
+            gl_FragColor = vec4(.13, .61, 1., .92 * halo * halo);
+          }`,
       })
     );
     this.scene.add(atmo);
@@ -98,6 +159,24 @@ export class Globe {
     const mat = new THREE.MeshStandardMaterial({ map: this.texture, roughness: 0.85, metalness: 0 });
     this.sphere = new THREE.Mesh(new THREE.SphereGeometry(this.R, 96, 64), mat);
     this.group.add(this.sphere);
+    // Тонка світла крайка на освітленому боці планети.
+    this.rim = new THREE.Mesh(this.sphere.geometry, new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+      vertexShader: `varying vec3 n, eye;
+        void main(){
+          vec4 p = modelViewMatrix * vec4(position, 1.);
+          n = normalMatrix * normal;
+          eye = -p.xyz;
+          gl_Position = projectionMatrix * p;
+        }`,
+      fragmentShader: `varying vec3 n, eye;
+        void main(){
+          vec3 N = normalize(n);
+          float k = 1. - clamp(dot(N, normalize(eye)), 0., 1.);
+          gl_FragColor = vec4(.36, .85, 1., pow(k, 3.) * (.8 + .4 * N.y));
+        }`,
+    }));
+    this.group.add(this.rim);
     this.spaceShip = this._makeSpaceShip();
     this.spaceShip.visible = false;
     this.scene.add(this.spaceShip);
@@ -113,10 +192,11 @@ export class Globe {
     this._aimBeaconAt(this.targetId);
 
     // початкове обертання: ціль до камери
-    this._rotateToCountry(this.targetId, true);
+    this._rotateToCountry(this.label.dataset.target, true);
     this.targetRotX = 0.42;
     this.group.rotation.x = 0.42;
 
+    this.onResize();
     this._bindPointer();
   }
 
@@ -143,16 +223,14 @@ export class Globe {
     );
     g.add(ring);
     this.ringMesh = ring;
-    // підпис
-    this.labelCanvas = document.createElement('canvas');
-    this.labelCanvas.width = 512;
-    this.labelCanvas.height = 160;
-    this.labelTex = new THREE.CanvasTexture(this.labelCanvas);
-    this.labelTex.colorSpace = THREE.SRGBColorSpace;
-    const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.labelTex, transparent: true, depthTest: false }));
-    sprite.scale.set(0.62, 0.2, 1);
-    g.add(sprite);
-    this.labelSprite = sprite;
+    // Справжня кнопка в екранних координатах. Точка під написом на кулі
+    // часто належить сусідній країні, тож клік має йти прямо до цілі.
+    this.label = document.getElementById('globe-beacon');
+    this.label.addEventListener('click', () => {
+      if (!this.ready || this.game.state !== 'globe' || this.game._startingLevel) return;
+      this._select({ id: this.label.dataset.target, name: this.label.firstElementChild.textContent });
+    });
+    this.projected = new THREE.Vector3();
     return g;
   }
 
@@ -176,30 +254,59 @@ export class Globe {
   }
 
   _drawBeaconLabel(title, sub, color = '#ffd23f') {
-    const ctx = this.labelCanvas.getContext('2d');
-    ctx.clearRect(0, 0, 512, 160);
-    ctx.fillStyle = 'rgba(20,30,50,0.85)';
-    ctx.beginPath();
-    ctx.roundRect(20, 14, 472, 100, 24);
-    ctx.fill();
-    ctx.strokeStyle = color;
-    ctx.lineWidth = 5;
-    ctx.stroke();
-    ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 52px Arial';
-    ctx.textAlign = 'center';
-    ctx.fillText(title, 256, 62);
-    ctx.fillStyle = color;
-    ctx.font = '34px Arial';
-    ctx.fillText(sub, 256, 102);
-    ctx.fillStyle = 'rgba(20,30,50,0.85)';
-    ctx.beginPath();
-    ctx.moveTo(236, 112); ctx.lineTo(276, 112); ctx.lineTo(256, 148);
-    ctx.fill();
-    this.labelTex.needsUpdate = true;
+    this.label.style.setProperty('--marker', color);
+    this.label.firstElementChild.textContent = title;
+    this.label.lastElementChild.textContent = sub;
+  }
+
+  _updateLabel() {
+    const p = this.projected.copy(this.ringMesh.position).applyQuaternion(this.group.quaternion);
+    // Не показуємо крізь планету й не ловимо кліки зі зворотного боку.
+    this.label.hidden = !this.ready || p.dot(this.camera.position) < 1;
+    if (this.label.hidden) return;
+    this.camera.updateMatrixWorld();
+    p.project(this.camera);
+    const x = (p.x + 1) * innerWidth / 2;
+    const y = (1 - p.y) * innerHeight / 2;
+    this.label.style.transform = `translate3d(${x.toFixed(1)}px,${y.toFixed(1)}px,0) translate(-50%,calc(-100% - var(--lift)))`;
+  }
+
+  _makePlatform() {
+    const base = new THREE.Mesh(new THREE.CylinderGeometry(0.87, 0.97, 0.11, 64),
+      new THREE.MeshStandardMaterial({ color: 0x15365c, roughness: 0.44 }));
+    base.position.y = -0.06;
+    this.stage.add(base);
+    for (const [radius, width, color, y] of [[0.86, 0.017, 0x4df5ff, 0], [0.74, 0.006, 0x71c7ff, 0], [0.946, 0.011, 0x1380ff, -0.087]]) {
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(radius, width, 6, 72),
+        new THREE.MeshBasicMaterial({ color, toneMapped: false }));
+      ring.rotation.x = Math.PI / 2;
+      ring.position.y = y;
+      this.stage.add(ring);
+    }
+    const shadow = new THREE.Mesh(new THREE.CircleGeometry(0.5, 28),
+      new THREE.MeshBasicMaterial({ color: 0x040f22, transparent: true, opacity: 0.6 }));
+    shadow.rotation.x = -Math.PI / 2;
+    shadow.scale.y = 0.66;
+    this.stage.add(shadow);
+  }
+
+  refreshHero(force = false) {
+    if (!this.stage.visible) return;
+    const { activeSkin, hero } = this.game.save;
+    const key = activeSkin === 'custom' ? JSON.stringify(hero) : activeSkin;
+    if (!force && this.hero && this._skinKey === key) return;
+    this._skinKey = key;
+    if (this.hero) {
+      this.stage.remove(this.hero.group);
+      disposeObject(this.hero.group);
+    }
+    this.hero = makeHero(activeSkin, hero);
+    this.stage.add(this.hero.group);
+    this.hero.group.rotation.y = -2.21;
   }
 
   _aimBeaconAt(id) {
+    this.label.dataset.target = id;
     if (this.mode !== 'earth') {
       const world = getSpaceWorld(this.mode.toUpperCase());
       const region = getSpaceRegion(world.id, id);
@@ -212,6 +319,7 @@ export class Globe {
     }
     // 🦖 фінал відкрито: світ вільний, але острів динозаврів чекає — червоний маяк-заклик
     if (this.allDone && !(this.game.save.liberated || {}).LOST && COUNTRIES.LOST) {
+      this.label.dataset.target = 'LOST';
       const isl = COUNTRIES.LOST;
       this._placeBeacon(latLonToVec3(isl.lat, isl.lon, this.R));
       this.beamMesh.material.color.setHex(0xff5a2a);
@@ -243,7 +351,7 @@ export class Globe {
     this.beamMesh.rotateX(Math.PI / 2);
     this.ringMesh.position.copy(pos).multiplyScalar(1.005);
     this.ringMesh.lookAt(0, 0, 0);
-    this.labelSprite.position.copy(pos).add(pos.clone().normalize().multiplyScalar(0.55));
+
   }
 
   async load() {
@@ -272,8 +380,10 @@ export class Globe {
       return false;
     }
     this.mode = world ? world.id.toLowerCase() : 'earth';
+    this.hoverId = null;
     this.features = world ? this.spaceFeatures[world.id] : this.earthFeatures;
-    this.atmo.visible = !world;
+    this.atmo.visible = this.rim.visible = !world;
+    this.onResize();
     this.spaceShip.visible = !!world;
     this.beacon.visible = true;
     if (world) {
@@ -285,14 +395,16 @@ export class Globe {
       this.targetId = nextTarget(this.game.save.liberated || {}) || 'UKR';
       this.allDone = nextTarget(this.game.save.liberated || {}) === null;
     }
-    const title = document.querySelector('.globe-top h1');
+    const title = document.querySelector('.globe-top h1 .accent');
     const sub = document.querySelector('.globe-sub');
     const hint = document.querySelector('.globe-hint');
     const toggle = document.getElementById('btn-moon-globe');
     const ship = this.game.save.moonRescue?.space?.ship || { level: 1, parts: 0 };
     this.spaceShip.scale.setScalar(0.85 + Math.min(3, ship.level) * 0.12);
-    if (title) title.innerHTML = world ? `${world.icon} ОПЕРАЦІЯ: <span class="accent">${world.name.toUpperCase()}</span>` : '🧟 ОПЕРАЦІЯ: <span class="accent">ПОРЯТУНОК СВІТУ</span>';
-    if (sub) sub.textContent = world ? `Корабель рівня ${ship.level} · деталі ${ship.parts}/4 · засновуй колонії та відкривай наступну планету.` : 'Зомбі захопили планету! Рятуй країни — сам або з друзями.';
+    if (title) title.textContent = world ? `${world.icon} ${world.name.toUpperCase()}` : t('ПОРЯТУНОК СВІТУ');
+    if (sub) sub.textContent = world
+      ? t('Корабель рівня {n} · деталі {p}/4 · засновуй колонії та відкривай наступну планету.', { n: ship.level, p: ship.parts })
+      : t('Зомбі захопили планету! Рятуй країни — сам або з друзями.');
     // 🖱️ миші на планшеті немає — підказка називає жест (як main.js робить на старті)
     if (hint) {
       hint.textContent = world
@@ -302,16 +414,16 @@ export class Globe {
     if (toggle) {
       const next = this._nextMode();
       const nextWorld = next === 'earth' ? null : getSpaceWorld(next.toUpperCase());
-      toggle.textContent = nextWorld ? `${nextWorld.icon} ${nextWorld.name}` : '🌍 Земля';
+      toggle.textContent = nextWorld ? `${nextWorld.icon} ${nextWorld.name}` : t('🌍 Земля');
     }
-    for (const selector of ['#gift-chip', '#camp-quest-chip', '#globe-compass', '.globe-play-row', '#globe-progress', '#weekly-goal']) {
+    for (const selector of ['#gift-chip', '#camp-quest-chip', '#globe-compass', '.globe-play-row', '#globe-progress', '#weekly-goal', '#world-saved']) {
       const el = document.querySelector(selector);
       if (el) el.style.display = world ? 'none' : '';
     }
     const tooltip = document.getElementById('globe-tooltip');
     if (tooltip) tooltip.style.display = 'none';
     this._aimBeaconAt(this.targetId);
-    this._rotateToCountry(this.targetId);
+    this._rotateToCountry(this.label.dataset.target);
     this.repaint();
     return true;
   }
@@ -388,6 +500,25 @@ export class Globe {
     return `<br>🛰️ <b>${esc(copy.label)}</b><br>${esc(copy.summary)}<br>➡️ ${esc(copy.action)}`;
   }
 
+  _paintEarthCountry(ctx, f, w, h) {
+    const liberated = this.game.save.liberated || {};
+    const id = f.id || f.properties.name;
+    let fill = '#43898e', stroke = '#325f7c';
+    if (CAMPAIGN_ORDER.includes(id)) fill = '#65a8a1';
+    if (liberated[id]) { fill = '#58c14c'; stroke = '#3e9c36'; }
+    else if (isCountryOpen(liberated, id)) {
+      // 🔴 зомбі тут, і ти можеш атакувати — тривожно-червона
+      fill = this.hoverId === id ? '#ff6b57' : '#e04a3a';
+      stroke = '#ffab74';
+    }
+    const front = this._frontState(id);
+    if (front && front.state !== 'peaceful' && front.state !== 'saved') {
+      [fill, stroke] = FRONT_GLOBE_COLORS[front.state];
+      if (this.hoverId === id) fill = stroke;
+    }
+    this._paintCountry(ctx, f, fill, stroke, w, h);
+  }
+
   repaint() {
     const ctx = this.texCanvas.getContext('2d');
     const w = this.texCanvas.width, h = this.texCanvas.height;
@@ -418,41 +549,34 @@ export class Globe {
         ctx.strokeText(region.name, x, y); ctx.fillText(region.name, x, y);
       });
     } else {
-    // океан
-    const grad = ctx.createLinearGradient(0, 0, 0, h);
-    grad.addColorStop(0, '#2e7fc9');
-    grad.addColorStop(0.5, '#49a8ec');
-    grad.addColorStop(1, '#2e7fc9');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, w, h);
-    // легкі "хвильки"
-    ctx.fillStyle = 'rgba(255,255,255,0.04)';
-    for (let i = 0; i < 40; i++) {
-      const y = (i / 40) * h;
-      ctx.fillRect(0, y, w, 2);
-    }
-    const liberated = this.game.save.liberated || {};
-    for (const f of this.features) {
-      const id = f.id || f.properties.name;
-      let fill = '#8d86a3', stroke = '#6b6485'; // далекі землі — хворобливо-фіолетові
-      if (liberated[id]) { fill = '#58c14c'; stroke = '#3e9c36'; }
-      else if (isCountryOpen(liberated, id)) {
-        // 🔴 зомбі тут, і ти можеш атакувати — тривожно-червона
-        fill = this.hoverId === id ? '#ff6b57' : '#e04a3a';
-        stroke = '#9c2f24';
+      // океан
+      const grad = ctx.createLinearGradient(0, 0, 0, h);
+      grad.addColorStop(0, '#163465');
+      grad.addColorStop(0.36, '#176fb1');
+      grad.addColorStop(0.5, '#249bd0');
+      grad.addColorStop(1, '#0d2c64');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, w, h);
+      // Меридіани й паралелі океану, світлий контур узбережжя.
+      ctx.fillStyle = 'rgba(123,218,255,0.22)';
+      for (let i = 0; i < 36; i++) {
+        ctx.fillRect(i * w / 36, 0, 0.8, h);
+        if (i < 18) ctx.fillRect(0, i * h / 18, w, 0.8);
       }
-      const front = this._frontState(id);
-      if (front && front.state !== 'peaceful' && front.state !== 'saved') {
-        [fill, stroke] = FRONT_GLOBE_COLORS[front.state];
-        if (this.hoverId === id) fill = stroke;
-      }
-      this._paintCountry(ctx, f, fill, stroke, w, h);
-    }
+      ctx.save();
+      ctx.shadowColor = '#44dfff';
+      ctx.shadowBlur = 7;
+      for (const f of this.features) this._paintCountry(ctx, f, '#8bf6f6', '#66dde9', w, h);
+      ctx.restore();
+      for (const f of this.features) this._paintEarthCountry(ctx, f, w, h);
     }
     this._paintedFront = this.game.save.front;
     this.texture.needsUpdate = true;
 
-    // ID-канва для піків
+    // Наведення й прогрес змінюють колір, але не межі. Перебудовуємо
+    // піксельну карту кліків лише при зміні самої планети.
+    if (this._pickedFeatures === this.features) return;
+    this._pickedFeatures = this.features;
     const ictx = this.idCanvas.getContext('2d', { willReadFrequently: true });
     const iw = this.idCanvas.width, ih = this.idCanvas.height;
     ictx.fillStyle = '#000000';
@@ -500,10 +624,14 @@ export class Globe {
         this.targetRotY += dx * 0.005;
         this.targetRotX = Math.max(-0.7, Math.min(0.7, this.targetRotX + dy * 0.003));
         lastX = e.clientX; lastY = e.clientY;
-      } else if (e.pointerType === 'mouse') {
+      } else if (e.pointerType === 'mouse' && e.target === canvas) {
         // hover-тултип лише для миші — на тачі нема «наведення»
         this._hover(e);
       }
+    });
+    canvas.addEventListener('pointerleave', () => {
+      document.getElementById('globe-tooltip').style.display = 'none';
+      document.body.style.cursor = 'default';
     });
     const end = (e) => {
       if (this.game.state !== 'globe' || !this.dragging) return;
@@ -570,8 +698,20 @@ export class Globe {
       document.body.style.cursor = 'default';
     }
     if (newHover !== this.hoverId) {
+      const old = this.hoverId;
       this.hoverId = newHover;
-      if (this.ready) this.repaint();
+      if (this.mode !== 'earth') this.repaint();
+      else {
+        // Межі й океан від наведення не змінюються.
+        const cv = this.texCanvas;
+        for (const id of [old, newHover]) {
+          if (!COUNTRIES[id]) continue;
+          const feature = this.earthFeatures.find((f) => f.id === id);
+          if (!feature) continue;
+          this._paintEarthCountry(cv.getContext('2d'), feature, cv.width, cv.height);
+          this.texture.needsUpdate = true;
+        }
+      }
     }
   }
 
@@ -580,7 +720,10 @@ export class Globe {
     const hit = this._raycast(e);
     if (!hit) return;
     const c = this.pickCountry(hit.uv);
-    if (!c) return;
+    if (c) this._select(c);
+  }
+
+  _select(c) {
     this.game.audio.ensure();
     if (this.mode !== 'earth') {
       this.game.audio.click();
@@ -618,23 +761,37 @@ export class Globe {
       : nt || ((this.game.save.liberated || {}).LOST ? lastTarget : 'LOST');
     this.repaint();
     this._aimBeaconAt(this.targetId);
-    this._rotateToCountry(this.targetId);
+    this._rotateToCountry(this.label.dataset.target);
   }
 
   update(dt) {
-    if (this.ready && this._paintedFront !== this.game.save.front) {
+    if (this.ready && this.mode === 'earth' && this._paintedFront !== this.game.save.front) {
       const target = this.game.save.front ? this._rescueTarget() : this.targetId;
       if (target !== this.targetId) {
         this.targetId = target;
         this._aimBeaconAt(target);
-        this._rotateToCountry(target);
+        this._rotateToCountry(this.label.dataset.target);
       }
       this.repaint();
     }
+    if (this._reduced.matches) dt = 0;
     this.t += dt;
-    // плавне обертання до цілі
-    this.group.rotation.y += (this.targetRotY - this.group.rotation.y) * Math.min(1, dt * 8);
-    this.group.rotation.x += (this.targetRotX - this.group.rotation.x) * Math.min(1, dt * 8);
+    if (this.stage.visible) {
+      const hero = this.hero;
+      updateRig(hero, dt);
+      hero.parts.head.rotation.y = 0.04 + Math.sin(this.t * 0.72) * 0.21;
+      hero.parts.head.rotation.x = -0.11;
+      hero.parts.armL.rotation.x = 0.24;
+      hero.parts.armR.rotation.x = -0.14;
+      hero.parts.armR.rotation.z = 0.1;
+      hero.parts.armL.rotation.z = -0.13;
+      hero.parts.legR.rotation.z = 0.09;
+      hero.parts.legL.rotation.z = -0.09;
+    }
+    // Рух пальцем лишається доступним і без фонової анімації.
+    // Плавне обертання до цілі
+    this.group.rotation.y += (this.targetRotY - this.group.rotation.y) * (this._reduced.matches ? 1 : Math.min(1, dt * 8));
+    this.group.rotation.x += (this.targetRotX - this.group.rotation.x) * (this._reduced.matches ? 1 : Math.min(1, dt * 8));
     this.stars.rotation.y += dt * 0.008;
     if (this.spaceShip.visible) {
       this.spaceShip.position.y = -0.52 + Math.sin(this.t * 1.3) * 0.035;
@@ -644,13 +801,25 @@ export class Globe {
     const pulse = 1 + Math.sin(this.t * 3) * 0.25;
     this.ringMesh.scale.setScalar(pulse);
     this.beamMesh.material.opacity = 0.55 + Math.sin(this.t * 3) * 0.3;
-    this.labelSprite.material.opacity = 0.85 + Math.sin(this.t * 2) * 0.15;
+
     // легке дихання камери
-    this.camera.position.y = 0.85 + Math.sin(this.t * 0.7) * 0.03;
+    this.camera.position.y = 0.85 + Math.sin(this.t * 0.7) * 0.015;
+    this._updateLabel();
   }
 
   onResize() {
-    this.camera.aspect = innerWidth / innerHeight;
-    this.camera.updateProjectionMatrix();
+    const w = innerWidth, h = innerHeight;
+    const wide = this.mode === 'earth' && w >= 900 && w / h >= 1.22 && h > 510;
+    this.stage.visible = wide;
+    const dx = wide ? 0.124 * w : 0;
+    const dy = this.mode === 'earth' ? h * 0.079 : 0;
+    this.camera.zoom = this.mode !== 'earth' ? 1 : Math.min(0.83, w / h * 1.04);
+    this.camera.setViewOffset(w, h, -dx, dy, w, h);
+    if (!wide) return;
+    const depth = 1.7;
+    const height = 2 * depth * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)) / this.camera.zoom;
+    this.stage.position.set(-0.401 * height * w / h, -0.25 * height, -depth);
+    this.stage.scale.setScalar(height * 0.207);
+    this.refreshHero();
   }
 }

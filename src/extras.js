@@ -6,6 +6,7 @@ import {
   makeHero, updateRig, setAnim, PETS,
 } from './characters.js';
 import { petLevel, PET_LEVEL_SCALE } from './eggs.js';
+import {riding} from './landscape/cabin.js';
 import { BASTION_STAR_POWERS, IMPULSE_WAVE, sanitizeBastionStarPower } from './specialists.js';
 import { makeCivilian } from './characters.js';
 import { FRIENDS } from './friends.js';
@@ -294,56 +295,63 @@ export class Pet {
   update(dt) {
     const level = this.level;
     const p = level.player;
-    // ціль: трохи позаду-збоку героя або монетка поблизу
-    let tx = p.pos.x + Math.sin(p.yaw + 2.4) * 1.7;
-    let tz = p.pos.z + Math.cos(p.yaw + 2.4) * 1.7;
-    // шукаємо монету в радіусі — пес побіжить по неї
-    if (this.grabCd <= 0) {
-      let best = null, bd = 9;
-      for (const c of level.effects.coins) {
-        if (c.type !== 'coin') continue;
-        const d = Math.hypot(c.mesh.position.x - this.x, c.mesh.position.z - this.z);
-        if (d < 0.8) {
-          level.effects.collectCoinNow(c);
-          this.grabbing = null;
-          this.grabCd = 0.4;
-          if (this.model.tail) this.model.tail.rotation.z = 1;
-          break;
+    let moving=false;
+    const seat=this.model.group.position;
+    if(riding(level,level.net?.myPid?.()||1,seat,true)){
+      this.grabbing=null;
+      this.x=seat.x;this.y=seat.y;this.z=seat.z;
+      this.yaw=p.yaw;
+    }else{
+      // ціль: трохи позаду-збоку героя або монетка поблизу
+      let tx = p.pos.x + Math.sin(p.yaw + 2.4) * 1.7;
+      let tz = p.pos.z + Math.cos(p.yaw + 2.4) * 1.7;
+      // шукаємо монету в радіусі — пес побіжить по неї
+      if (this.grabCd <= 0) {
+        let best = null, bd = 9;
+        for (const c of level.effects.coins) {
+          if (c.type !== 'coin') continue;
+          const d = Math.hypot(c.mesh.position.x - this.x, c.mesh.position.z - this.z);
+          if (d < 0.8) {
+            level.effects.collectCoinNow(c);
+            this.grabbing = null;
+            this.grabCd = 0.4;
+            if (this.model.tail) this.model.tail.rotation.z = 1;
+            break;
+          }
+          if (!this.grabbing && d < bd) { bd = d; best = c; }
         }
-        if (!this.grabbing && d < bd) { bd = d; best = c; }
+        if (!this.grabbing) this.grabbing = best;
       }
-      if (!this.grabbing) this.grabbing = best;
-    }
-    if (this.grabCd > 0) this.grabCd -= dt;
-    if (this.grabbing) {
-      if (!level.effects.coins.includes(this.grabbing)) {
-        this.grabbing = null; // гравець підібрав сам
-      } else {
-        tx = this.grabbing.mesh.position.x;
-        tz = this.grabbing.mesh.position.z;
-        if (Math.hypot(tx - this.x, tz - this.z) < 0.8) {
-          level.effects.collectCoinNow(this.grabbing);
-          this.grabbing = null;
-          this.grabCd = 0.4;
-          if (this.model.tail) this.model.tail.rotation.z = 1;
+      if (this.grabCd > 0) this.grabCd -= dt;
+      if (this.grabbing) {
+        if (!level.effects.coins.includes(this.grabbing)) {
+          this.grabbing = null; // гравець підібрав сам
+        } else {
+          tx = this.grabbing.mesh.position.x;
+          tz = this.grabbing.mesh.position.z;
+          if (Math.hypot(tx - this.x, tz - this.z) < 0.8) {
+            level.effects.collectCoinNow(this.grabbing);
+            this.grabbing = null;
+            this.grabCd = 0.4;
+            if (this.model.tail) this.model.tail.rotation.z = 1;
+          }
         }
       }
+      const dx = tx - this.x, dz = tz - this.z;
+      const d = Math.hypot(dx, dz);
+      if (d > 35) { this.x = tx; this.z = tz; } // телепорт, якщо загубився
+      const spd = d > 8 ? 9.5 : d > 1.1 ? 5.5 : 0;
+      if (spd > 0 && d > 0.1) {
+        this.x += (dx / d) * spd * dt;
+        this.z += (dz / d) * spd * dt;
+        this.yaw = Math.atan2(-dx, -dz);
+        moving = true;
+      }
+      const solved = level.world.collide(this.x, this.z, 0.3);
+      this.x = solved.x;
+      this.z = solved.z;
+      this.y = Math.max(level.world.walkH(this.x, this.z), level.world.floorAt(this.x, this.z, this.y));
     }
-    const dx = tx - this.x, dz = tz - this.z;
-    const d = Math.hypot(dx, dz);
-    if (d > 35) { this.x = tx; this.z = tz; } // телепорт, якщо загубився
-    const spd = d > 8 ? 9.5 : d > 1.1 ? 5.5 : 0;
-    let moving = false;
-    if (spd > 0 && d > 0.1) {
-      this.x += (dx / d) * spd * dt;
-      this.z += (dz / d) * spd * dt;
-      this.yaw = Math.atan2(-dx, -dz);
-      moving = true;
-    }
-    const solved = level.world.collide(this.x, this.z, 0.3);
-    this.x = solved.x;
-    this.z = solved.z;
-    this.y = Math.max(level.world.groundH(this.x, this.z), level.world.floorAt(this.x, this.z, this.y));
 
     // анімація залежно від типу руху улюбленця
     const g = this.model;

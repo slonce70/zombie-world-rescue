@@ -8,8 +8,9 @@
 import { ridge, valley, basin } from '../utils.js';
 
 export default {
+  art: 'SWE',
   bound: 200,
-  spawn: { x: 0, z: 170 },
+  spawn: { x: -96, z: 131 },
   // 🏔️ фіорд: канал із півночі + широка замерзла бухта; західна скеля-стіна
   // вздовж усього берега; східний мис під вежею сяйва; кряж за фіордом.
   // Примітиви не дотягуються до сайтів місій (село/арена лишаються пласкими).
@@ -19,30 +20,36 @@ export default {
     + ridge(x, z, -152, -150, -150, 176, 20, 40)
     + ridge(x, z, 150, -120, 178, 40, 16, 38)
     + ridge(x, z, -120, -190, 96, -190, 16, 46),
+  rivers: [{pts: [[-18,224],[-11,151],[-4,107],[-4,65],[-9,40]],width:16,level:-1.9,depth:1.42}],
+  bridges: [{x:-4,z:89,w:7.4,d:49,ry:Math.PI/2,rise:2.8}],
   sites: {
     village: { x: 0, z: -10, r: 34 },        // площа селища вікінгів
-    rescue: { x: -26, z: -12, r: 14 },       // довгий дім на березі фіорду
-    tower: { x: 140, z: -62, r: 16 },        // мис зі сходами до вежі сяйва
-    warehouse: { x: -112, z: 62, r: 22 },    // склад біля табору Ярла
-    arena: { x: 12, z: -162, r: 30 },        // крижана арена боса
+    rescue: { x: -90, z: 25, r: 14 },
+    tower: { x: 54, z: -124, r: 16 },
+    warehouse: { x: 119, z: 56, r: 22 },
+    arena: { x: 132, z: -83, r: 30 },
   },
   // 📖 «Північне сяйво»: нордичні точки історії (поруч із моделями, не всередині)
   storySites: {
     townSquare: { x: 0, z: -10, r: 16 },     // площа = НПС Ерік
-    longhouse: { x: -26, z: -12, r: 10 },    // довгий дім = сайт порятунку
-    auroraTower: { x: 140, z: -56, r: 10 },  // вежа сяйва = пагорб вежі (модель на 140,-62)
-    jarlCamp: { x: -100, z: 48, r: 10 },     // табір Ярла перед складом
-    arena: { x: 12, z: -162, r: 28 },
+    longhouse: { x: -90, z: 25, r: 10 },
+    auroraTower: { x: 54, z: -118, r: 10 },
+    jarlCamp: { x: 119, z: 43, r: 10 },
+    arena: { x: 132, z: -83, r: 28 },
   },
+  // Західна рибальська коса і східний табір розділені фіордом. Лід дає короткий шлях.
   roads: [
-    [[0, 190], [0, 120], [0, 60], [0, 14]],            // південний в'їзд → площа
-    [[-12, 0], [-50, 22], [-84, 44], [-108, 58]],      // площа → склад/табір
-    [[12, -16], [58, -30], [104, -46], [134, -58]],    // площа → вежа сяйва (повз мис)
-    [[2, -32], [6, -90], [10, -130], [12, -148]],      // площа → арена
-    [[10, 4], [-16, -16], [-40, -34]],                 // доріжка до фіорду
+    [[-96, 156], [-96, 84], [-112, 64], [-116, 20], [-90, 14]],
+    [[-90, 14], [-73, 3], [-35, 3], [0, -8]],
+    [[0, -8], [27, -27], [40, -61], [38, -101], [54, -113]],
+    [[0, -8], [24, 41], [63, 66], [96, 50], [102, 39], [119, 39]],
+    [[54, -113], [87, -114], [117, -92]],
+    [[119, 39], [148, 10], [141, -43], [131, -68]],
+    [[-96, 84], [-40, 89], [14, 89], [63, 66]],
+    [[-112, 16], [-104, -42], [-65, -64], [-18, -71], [38, -101]],
   ],
   hills: [
-    { x: 140, z: -62, h: 9, sigma: 40 },   // мис вежі сяйва
+    { x: 54, z: -124, h: 9, sigma: 40 },   // мис вежі сяйва
     { x: -60, z: -118, h: 6, sigma: 34 },  // засніжений пагорб з ялинками
   ],
   flats: [
@@ -50,42 +57,45 @@ export default {
   ],
   ice: { x: -64, z: -56, r: 34 },
   houses: [
-    // будинки вікінгів навколо площі (щільні, високі)
-    { x: -26, z: -12, ry: Math.PI / 2, skipAuto: true },  // rescue-будинок ставить місія
-    { x: -26, z: 6, ry: Math.PI / 2, tall: true, enterable: true, surprise: true },
-    { x: 26, z: -14, ry: -Math.PI / 2, tall: true, enterable: true, surprise: false },
-    { x: 26, z: 4, ry: -Math.PI / 2, tall: true },
-    { x: -14, z: 22, ry: 0, tall: true, enterable: true, surprise: true },
-    { x: 14, z: 22, ry: 0, tall: true },
-    // хати вздовж доріг
-    { x: -8, z: 70, ry: -Math.PI / 2, enterable: true, surprise: false },
-    { x: 14, z: 100, ry: Math.PI / 2 },
-    { x: -52, z: 34, ry: 0 },
-    { x: 60, z: -38, ry: Math.PI },
+    { x: -102, z: 45, ry: -1.26, enterable: true, surprise: false },
+    { x: -83, z: 48, ry: 1.45, enterable: true, tall: true, surprise: false },
+    { x: -78, z: 72, ry: 1.71, tall: true },
+    { x: -119, z: 94, ry: -1.3, enterable: true, surprise: true },
+    { x: -117, z: 119, ry: -1.13, tall: true },
+    { x: -78, z: 114, ry: 1.36, enterable: true, surprise: false },
+    { x: -136, z: 45, ry: -1.63, tall: true },
+    { x: -55, z: 18, ry: -0.34, enterable: true, surprise: false },
+    { x: -29, z: -15, ry: -1.31, tall: true },
+    { x: 18, z: -7, ry: 1.64, enterable: true, surprise: true },
+    { x: 28, z: 14, ry: 2.36, enterable: true, surprise: false },
+    { x: 70, z: 37, ry: -1.46 },
+    { x: 95, z: 73, ry: 3.14, enterable: true, tall: true, surprise: false },
+    { x: 13, z: -52, ry: -1.37, tall: true },
+    { x: 54, z: -83, ry: 1.32, enterable: true, surprise: false },
+    { x: -121, z: -29, ry: -1.5 },
   ],
-  villageExtras: ['lamps'],
-  landmarks: ['townSquare', 'frozenLake', 'garlandTrees', 'chimneySmoke', 'birds'],
+  villageExtras: [],
+  landmarks: ['frozenLake', 'garlandTrees', 'chimneySmoke', 'birds'],
   landmarkParams: {
     townSquare: { x: 0, z: -10, r: 22 },
     frozenLake: { x: -64, z: -56, r: 34 },   // широка замерзла бухта фіорду
-    garlandTrees: { spots: [[-6, -2], [8, -20], [-40, 50], [30, 60]] },
+    garlandTrees: { spots: [[-12, -3], [8, -20], [-50, 76], [33, 71]] },
   },
   fun: {
-    barrels: [
-      [-104, 56], [-120, 70], [4, -136], [22, -148], [60, -34], [-30, 28],
-    ],
+    barrels: [[110, 45], [128, 57], [-99, 15], [136, -61], [112, -91], [46, -99], [-35, 16]],
     jumpPads: [
-      { x: 22, z: -19, power: 16 },     // впритул до будинку — на дах
-      { x: -118, z: 63, power: 15 },    // склад — на дах
+      { x: -78, z: 48, power: 16, cache: 0 },
+      { x: 112, z: 61, power: 15, cache: 1 },
     ],
     soccerBall: { x: 2, z: -6 },
-    animals: 'hares',
+    habitat: { x: -83, z: -12, r: 15 },
+    animals: 'reindeer',
     goldenZombie: true,
     secretLoot: [
-      { x: 26, z: -14, dy: 5.4 },       // дах будинку
-      { x: -112, z: 58, dy: 5.6 },      // дах складу
+      { x: -83, z: 48, dy: 5.4 },
+      { x: 119, z: 56, dy: 5.6 },
     ],
   },
   zombieDensity: 1.4,
-  signs: [{ x: 8, z: 160, ry: 0 }],
+  signs: [{ x: -88, z: 121, ry: 0 }],
 };

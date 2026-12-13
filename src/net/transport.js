@@ -164,7 +164,9 @@ export class Transport {
     this._flush();
     this.connected = false;
     this._clearTimer();
-    if (this.ws) { try { this.ws.close(); } catch (e) { /* ignore */ } }
+    // Свідомий вихід або скасований вхід. Місце в кімнаті можна
+    // одразу видати наступному гравцеві, не очікуючи реконекту.
+    if (this.ws) { try { this.ws.close(1000, 'leave'); } catch (e) { /* ignore */ } }
     this.ws = null;
   }
 }

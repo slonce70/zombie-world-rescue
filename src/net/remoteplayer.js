@@ -1,6 +1,8 @@
 // Віддалений гравець: ріг героя зі скіном, нік над головою, смужка HP,
 // зброя в руці, плавна інтерполяція позиції зі снапшотів.
 import * as THREE from 'three';
+import { setRigDetail } from '../cast.js';
+import {riding} from '../landscape/cabin.js';
 import { makeHero, makeGunMesh, PETS, HERO_HATS, HERO_FACES, setAnim, updateRig, bakeGroupMeshes } from '../characters.js';
 import { damp, dampAngle, disposeObject } from '../utils.js';
 import { PF, idxToWeapon, WEAPON_IDX } from './protocol.js';
@@ -152,7 +154,8 @@ export class RemotePlayer {
     this._speed = damp(this._speed, Math.hypot(this.pos.x - prevX, this.pos.z - prevZ) / Math.max(dt, 1e-4), 8, dt);
 
     const g = this.rig.group;
-    g.position.copy(this.pos);
+    const aboard=riding(this.level,this.pid,g.position);
+    if(!aboard)g.position.copy(this.pos);
     g.rotation.y = this.yaw;
     const dead = (this.flags & PF.DEAD) !== 0;
     this.shieldMesh.visible = !dead && (this.flags & PF.SHIELD) !== 0;
@@ -168,11 +171,12 @@ export class RemotePlayer {
       setAnim(this.rig, 'dance');
     } else {
       this._danceSpin = 0;
-      setAnim(this.rig, 'aim');
-      this.rig.anim.speed = this._speed;
+      setAnim(this.rig,aboard?'idle':'aim');
+      this.rig.anim.speed=aboard?0:this._speed;
       this.rig.anim.aimPitch = this.pitch;
     }
     updateRig(this.rig, dt);
+    if (this.rig.lods) setRigDetail(this.rig, this.level.player.camera.position);
 
     // 🐾 улюбленець дріботить за хазяїном
     if (this.pet) {
@@ -194,7 +198,13 @@ export class RemotePlayer {
         g.yaw = Math.atan2(-dx, -dz);
         moving = true;
       }
-      const gy = this.level.world.groundH(g.x, g.z);
+      let gy;
+      if(aboard){
+        riding(this.level,this.pid,g.group.position,true);
+        g.x=g.group.position.x;g.z=g.group.position.z;
+        gy=g.group.position.y;
+        moving=false;
+      }else gy=this.level.world.walkH(g.x,g.z);
       g.phase = (g.phase || 0) + dt * (moving ? 14 : 3);
       let hopY = 0;
       if (this.petMove === 'bird') {

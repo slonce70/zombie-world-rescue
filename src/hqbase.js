@@ -3,7 +3,8 @@
 import * as THREE from 'three';
 import { t, interactKey } from './i18n.js';
 import { COUNTRIES, CAMPAIGN_ORDER } from './countries.js';
-import { makeHero, makeZombie, makeBoss, HERO_SKINS, makeCivilian, setAnim, updateRig } from './characters.js';
+import { makeHero, makeZombie, makeBoss, HERO_SKINS, makeCivilian, setAnim, updateRig, disposeRigSkeleton } from './characters.js';
+import { disposeObject } from './utils.js';
 import { WORLD_BOSSES } from './worldboss.js';
 import { BESTIARY_TYPE_IDS } from './zombies.js';
 import {
@@ -79,6 +80,9 @@ export class LivingHQ {
     const ui = document.getElementById('hqbase-ui');
     if (ui) ui.style.display = 'none';
     this.dispose();
+    // Сцена Штабу живе між візитами, тож останній список рендера
+    // утримував би посилання на вже прибраних персонажів.
+    this.game.renderer.renderLists.dispose();
   }
 
   build() {
@@ -294,8 +298,15 @@ export class LivingHQ {
     this.moonEnemies.push(enemy);
   }
 
+  _disposeMoonEnemy(enemy) {
+    this.scene.remove(enemy.rig.group);
+    // Бос має власну геометрію, решта ділять її з шаблонами makeZombie.
+    if (enemy.boss) disposeObject(enemy.rig.group);
+    else disposeRigSkeleton(enemy.rig);
+  }
+
   _clearMoonEnemies() {
-    for (const enemy of this.moonEnemies) this.scene.remove(enemy.rig.group);
+    for (const enemy of this.moonEnemies) this._disposeMoonEnemy(enemy);
     this.moonEnemies = [];
   }
 
@@ -305,7 +316,7 @@ export class LivingHQ {
     enemy.rig.anim.flinchT = 0.18;
     if (this.game.audio?.click) this.game.audio.click();
     if (enemy.hp > 0) return;
-    this.scene.remove(enemy.rig.group);
+    this._disposeMoonEnemy(enemy);
     this.moonEnemies = this.moonEnemies.filter((item) => item !== enemy);
     this.moonKills++;
     if (enemy.boss) this._completeMoonRescue();
@@ -990,7 +1001,7 @@ export class LivingHQ {
   dispose() {
     this.hero = null;
     this.heroRig = null;
-    this.moonEnemies = [];
+    this._clearMoonEnemies();
     this.targets = [];
     this.dummies = [];
     this.hints = [];
@@ -1007,16 +1018,8 @@ export class LivingHQ {
     this.hintDisplays = 0;
     this.damageTotal = 0;
     this.scene.rotation.y = 0;
-    for (const obj of [...this.scene.children]) {
-      this.scene.remove(obj);
-      obj.traverse?.((child) => {
-        if (child.geometry && !(child.geometry.userData && child.geometry.userData.shared)) child.geometry.dispose();
-        if (child.material) {
-          const mats = Array.isArray(child.material) ? child.material : [child.material];
-          for (const m of mats) { if (m && !(m.userData && m.userData.shared)) m.dispose(); }
-        }
-      });
-    }
+    disposeObject(this.scene);
+    this.scene.clear();
   }
 
   debugState() {
