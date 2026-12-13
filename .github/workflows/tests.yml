@@ -14,10 +14,11 @@ permissions:
   contents: read
 
 jobs:
+  # Playwright 1.60 не встановлює Chromium на Ubuntu 26.04. Фіксуємо образ для браузерних тестів.
   release-gate:
     if: github.event_name == 'workflow_dispatch'
     name: release-gate (${{ matrix.shard }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -37,7 +38,7 @@ jobs:
   coop-gate:
     if: github.event_name == 'workflow_dispatch'
     name: coop-gate (${{ matrix.shard }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -82,7 +83,7 @@ jobs:
   # Статичний сервер піднімає сам тест (ensureWebServer у test/_server.mjs),
   # окремий крок із python3 -m http.server не потрібен.
   smoke:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
@@ -118,7 +119,7 @@ jobs:
 
   campaign-routes:
     if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -145,7 +146,7 @@ jobs:
 
   upgrade:
     if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
@@ -166,7 +167,7 @@ jobs:
 
   e2e:
     if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@v6
@@ -184,7 +185,7 @@ jobs:
 
   expedition:
     if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
@@ -201,7 +202,7 @@ jobs:
 
   front:
     if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v6
